@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tree-core",
+    "crates/tree-cli",
+    "crates/tree-gui",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+authors = ["Nyades"]
+license = "MIT"
+repository = "https://github.com/N1ades/nyades-tree"
+
+[workspace.dependencies]
+glam = { version = "0.30", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga"] }
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+egui = "0.31"
+glow = "0.16"
+bytemuck = { version = "1.22", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

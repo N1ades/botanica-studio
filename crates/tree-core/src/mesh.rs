@@ -1,0 +1,1537 @@
+//! High-performance, zero-NaN procedural 3D tree geometry builder (<1ms typical rebuild).
+
+use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
+use std::time::Instant;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::curve::Curve;
+use crate::params::*;
+use crate::rng::Rng;
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct Vertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    /// RGB albedo tint * AO, A = opacity/mask
+    pub color: [f32; 4],
+    /// R = branch phase, G = trunk sway weight, B = leaf flutter weight, A = vertex AO [0..1]
+    pub wind: [f32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartKind {
+    Trunk,
+    Branch,
+    Branchlet,
+    Leaf,
+    Mesh,
+    Imposter,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubMesh {
+    pub name: String,
+    pub kind: PartKind,
+    pub generator_index: usize,
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub base_color: [f32; 3],
+    pub texture_diffuse: Option<String>,
+    pub texture_normal: Option<String>,
+    pub texture_roughness: Option<String>,
+    pub texture_translucency: Option<String>,
+    pub alpha_test: bool,
+    pub double_sided: bool,
+}
+
+impl SubMesh {
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct BoundingBox {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+impl BoundingBox {
+    pub fn empty() -> Self {
+        Self {
+            min: [f32::INFINITY; 3],
+            max: [f32::NEG_INFINITY; 3],
+        }
+    }
+
+    #[inline]
+    pub fn include(&mut self, p: [f32; 3]) {
+        for i in 0..3 {
+            if p[i] < self.min[i] {
+                self.min[i] = p[i];
+            }
+            if p[i] > self.max[i] {
+                self.max[i] = p[i];
+            }
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.min[0].is_finite() && self.max[0].is_finite()
+    }
+
+    pub fn size(&self) -> [f32; 3] {
+        if !self.is_valid() {
+            return [0.0; 3];
+        }
+        [
+            self.max[0] - self.min[0],
+            self.max[1] - self.min[1],
+            self.max[2] - self.min[2],
+        ]
+    }
+
+    pub fn center(&self) -> Vec3 {
+        if !self.is_valid() {
+            return Vec3::ZERO;
+        }
+        Vec3::new(
+            0.5 * (self.min[0] + self.max[0]),
+            0.5 * (self.min[1] + self.max[1]),
+            0.5 * (self.min[2] + self.max[2]),
+        )
+    }
+
+    pub fn height_m(&self) -> f32 {
+        self.size()[1]
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PolygonStats {
+    pub total_triangles: usize,
+    pub total_vertices: usize,
+    pub trunk_triangles: usize,
+    pub branch_triangles: usize,
+    pub branchlet_triangles: usize,
+    pub leaf_triangles: usize,
+    pub mesh_triangles: usize,
+    pub actual_trunks: usize,
+    pub actual_branches: usize,
+    pub actual_branchlets: usize,
+    pub actual_leaves: usize,
+    pub actual_meshes: usize,
+    pub build_time_us: u64,
+    pub height_m: f32,
+    pub width_m: f32,
+    pub depth_m: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct TreeMesh {
+    pub submeshes: Vec<SubMesh>,
+    pub bbox: BoundingBox,
+    pub stats: PolygonStats,
+}
+
+impl Default for TreeMesh {
+    fn default() -> Self {
+        Self {
+            submeshes: Vec::new(),
+            bbox: BoundingBox::empty(),
+            stats: PolygonStats::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SpineNode {
+    pos: Vec3,
+    tangent: Vec3,
+    normal: Vec3,
+    binormal: Vec3,
+    radius: f32,
+    t: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Spine {
+    layer: usize,
+    nodes: Vec<SpineNode>,
+    phase: f32,
+}
+
+impl Spine {
+    fn sample(&self, t: f32) -> SpineNode {
+        let t = t.clamp(0.0, 1.0);
+        if self.nodes.len() <= 1 {
+            return self.nodes.first().cloned().unwrap_or(SpineNode {
+                pos: Vec3::ZERO,
+                tangent: Vec3::Y,
+                normal: Vec3::X,
+                binormal: Vec3::Z,
+                radius: 0.05,
+                t: 0.0,
+            });
+        }
+        let f = t * (self.nodes.len() - 1) as f32;
+        let i0 = (f.floor() as usize).min(self.nodes.len() - 2);
+        let i1 = i0 + 1;
+        let u = f - i0 as f32;
+        let a = &self.nodes[i0];
+        let b = &self.nodes[i1];
+        let pos = a.pos.lerp(b.pos, u);
+        let tangent = a.tangent.lerp(b.tangent, u).normalize_or(Vec3::Y);
+        let normal = a.normal.lerp(b.normal, u).normalize_or(Vec3::X);
+        let binormal = tangent.cross(normal).normalize_or(Vec3::Z);
+        let normal = binormal.cross(tangent).normalize_or(Vec3::X);
+        SpineNode {
+            pos,
+            tangent,
+            normal,
+            binormal,
+            radius: a.radius + (b.radius - a.radius) * u,
+            t,
+        }
+    }
+}
+
+#[inline]
+fn safe_frame(tangent: Vec3, prev_normal: Vec3) -> (Vec3, Vec3, Vec3) {
+    let t = tangent.normalize_or(Vec3::Y);
+    let mut n = prev_normal - t * prev_normal.dot(t);
+    if n.length_squared() < 1e-6 {
+        let up = if t.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        n = up.cross(t);
+    }
+    let n = n.normalize_or(Vec3::X);
+    let b = t.cross(n).normalize_or(Vec3::Z);
+    (t, n, b)
+}
+
+#[inline]
+fn poly_scale(pct: f32) -> f32 {
+    (pct / 100.0).clamp(0.1, 1.0)
+}
+
+/// Build the complete procedural 3D tree mesh in meters (Y-up).
+/// Exact scale law: at `trunk.length = 100` and `general.global_tree_scale = 200`, trunk height = 2.000 m.
+pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
+    let t_start = Instant::now();
+    let g = &project.general;
+    // Meters per Tree It length unit: 100 length * 200 scale = 2.000 m -> factor = scale / 10_000.0
+    let unit_m = (g.global_tree_scale.max(1.0)) / 10_000.0;
+    let tree_lod = poly_scale(g.tree_poly_reduction);
+    let leaf_lod = poly_scale(g.leaf_poly_reduction);
+
+    let mut submeshes: Vec<SubMesh> = Vec::with_capacity(
+        project.trunks.len() + project.branches.len() * 2 + project.leaves.len() + project.meshes.len(),
+    );
+    let mut trunk_spines: Vec<Spine> = Vec::with_capacity(8);
+    let mut branch_spines: Vec<Spine> = Vec::with_capacity(64);
+    let mut branchlet_spines: Vec<Spine> = Vec::with_capacity(128);
+
+    let mut stats = PolygonStats::default();
+
+    let is_gen_allowed = |tab: TabKind, idx: usize| -> bool {
+        match project.show_only_generator {
+            Some((ot, oi)) => ot == tab && oi == idx,
+            None => true,
+        }
+    };
+
+    // ------------------------------------------------------------------
+    // 1. TRUNKS
+    // ------------------------------------------------------------------
+    for (ti, trunk) in project.trunks.iter().enumerate() {
+        if !trunk.visible || trunk.count == 0 {
+            continue;
+        }
+        let show_mesh = g.show_trunk && is_gen_allowed(TabKind::Trunk, ti);
+        let mut rng = Rng::from_seed_pair(g.seed, 0x1000 + ti as u32);
+        let segs = ((trunk.segments as f32 * tree_lod).round() as usize).clamp(2, 128);
+        let sides = ((trunk.sides as f32 * tree_lod).round() as usize).clamp(3, 64);
+
+        let mut verts = Vec::with_capacity(if show_mesh { (segs + 2) * (sides + 1) * trunk.count as usize } else { 0 });
+        let mut idxs = Vec::with_capacity(if show_mesh { segs * sides * 6 * trunk.count as usize } else { 0 });
+
+        for c in 0..trunk.count {
+            let frac = if trunk.count > 1 { c as f32 / (trunk.count - 1) as f32 } else { 0.0 };
+            let len_mult = match trunk.length_mode {
+                DistributionMode::Decrease => 1.0 - frac * 0.25,
+                DistributionMode::Increase => 0.75 + frac * 0.25,
+                DistributionMode::Randomize => rng.range(0.75, 1.0),
+                DistributionMode::Constant => 1.0,
+            } * trunk.length_curve.sample(frac).max(0.1);
+
+            let total_len = (trunk.length + trunk.length_increment * c as f32).max(1.0) * len_mult * unit_m;
+            // Radius in meters: matches Tree It's ~1:25..1:40 trunk slenderness at radius=26..30
+            let base_rad = (trunk.radius.max(0.5) * 0.00145) * (g.global_tree_scale / 100.0);
+
+            let mut origin = Vec3::new(trunk.offset[0], trunk.offset[1], trunk.offset[2]) * unit_m;
+            if trunk.position_randomize > 0.0 && trunk.count > 1 {
+                let spread = trunk.position_randomize * 0.015 * unit_m * 10.0;
+                let ang = (c as f32 / trunk.count as f32) * TAU + rng.signed() * 0.5;
+                let dist = rng.range(0.25, 1.0) * spread;
+                origin.x += ang.cos() * dist;
+                origin.z += ang.sin() * dist;
+            }
+
+            let bend_deg = rng.range(trunk.bend_min, trunk.bend_max);
+            let turn_deg = rng.range(trunk.turn_min, trunk.turn_max);
+            let twist_deg = rng.range(trunk.twist_min, trunk.twist_max);
+            let phase = rng.f32();
+
+            let spine = build_trunk_spine(
+                ti,
+                origin,
+                Vec3::Y,
+                Vec3::X,
+                total_len,
+                base_rad,
+                segs,
+                trunk,
+                bend_deg,
+                turn_deg,
+                twist_deg,
+                phase,
+                &mut rng,
+            );
+            if show_mesh {
+                emit_tube_mesh(
+                    &spine.nodes,
+                    sides,
+                    trunk.sides_reduction as usize,
+                    trunk.end_segment,
+                    g.show_stumps,
+                    trunk.scale_u / 100.0,
+                    trunk.scale_v / 100.0,
+                    trunk.scroll_u / 100.0,
+                    trunk.scroll_v / 100.0,
+                    trunk.base_flare / 100.0,
+                    trunk.flare_sides as f32,
+                    trunk.flare_radius / 100.0,
+                    trunk.flare_amplitude / 100.0,
+                    trunk.flare_amplitude_freq,
+                    &trunk.flare_curve,
+                    trunk.bellow / 100.0,
+                    trunk.bellow_freq,
+                    trunk.flatten / 100.0,
+                    trunk.radius_noise / 100.0,
+                    trunk.bark_color,
+                    phase,
+                    0.25,
+                    &mut rng,
+                    &mut verts,
+                    &mut idxs,
+                );
+            }
+
+            // Trunk Splits
+            if trunk.split_count > 0 {
+                for s_i in 0..trunk.split_count {
+                    let st = rng.range(trunk.split_min, trunk.split_max) / 100.0;
+                    let anchor = spine.sample(st);
+                    let yaw = (s_i as f32 / trunk.split_count as f32) * TAU + rng.signed() * 0.6;
+                    let pitch_rad = (trunk.split_angle + trunk.split_angle_increment * s_i as f32).to_radians();
+                    let dir = rotate_around_axis(
+                        anchor.tangent,
+                        (anchor.normal * yaw.cos() + anchor.binormal * yaw.sin()).normalize_or(Vec3::X),
+                        pitch_rad,
+                    );
+                    let slen = total_len * (1.0 - st * 0.6) * (rng.range(trunk.split_length_min, trunk.split_length_max) / 100.0);
+                    let srad = anchor.radius * (trunk.split_radius / 100.0);
+                    let split_spine = build_trunk_spine(
+                        ti,
+                        anchor.pos,
+                        dir,
+                        anchor.normal,
+                        slen.max(0.05),
+                        srad.max(0.004),
+                        (segs / 2).max(4),
+                        trunk,
+                        rng.range(trunk.split_bend_min, trunk.split_bend_max),
+                        rng.range(trunk.turn_min, trunk.turn_max),
+                        0.0,
+                        rng.f32(),
+                        &mut rng,
+                    );
+                    if show_mesh {
+                        emit_tube_mesh(
+                            &split_spine.nodes,
+                            (sides * 3 / 4).max(4),
+                            trunk.sides_reduction as usize,
+                            trunk.end_segment,
+                            g.show_stumps,
+                            trunk.scale_u / 100.0,
+                            trunk.scale_v / 100.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            1.0,
+                            &trunk.flare_curve,
+                            0.0,
+                            1.0,
+                            trunk.flatten / 100.0,
+                            trunk.radius_noise / 100.0,
+                            trunk.bark_color,
+                            split_spine.phase,
+                            0.45,
+                            &mut rng,
+                            &mut verts,
+                            &mut idxs,
+                        );
+                    }
+                    trunk_spines.push(split_spine);
+                }
+            }
+
+            trunk_spines.push(spine);
+            stats.actual_trunks += 1;
+        }
+
+        if show_mesh && !idxs.is_empty() {
+            stats.trunk_triangles += idxs.len() / 3;
+            submeshes.push(SubMesh {
+                name: trunk.name.clone(),
+                kind: PartKind::Trunk,
+                generator_index: ti,
+                vertices: verts,
+                indices: idxs,
+                base_color: trunk.bark_color,
+                texture_diffuse: trunk.texture.diffuse.clone(),
+                texture_normal: trunk.texture.normal.clone(),
+                texture_roughness: trunk.texture.roughness.clone(),
+                texture_translucency: trunk.texture.translucency.clone(),
+                alpha_test: false,
+                double_sided: false,
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 2. BRANCHES & BRANCHLETS (Branch / Twig / Roots / Knots)
+    // ------------------------------------------------------------------
+    for (bi, br) in project.branches.iter().enumerate() {
+        if !br.visible || br.count == 0 {
+            continue;
+        }
+        let show_br = g.show_branches && is_gen_allowed(TabKind::Branch, bi);
+        let show_bl = g.show_branchlets && is_gen_allowed(TabKind::Branch, bi);
+        let mut rng = Rng::from_seed_pair(g.seed, 0x2000 + bi as u32);
+
+        let parent_indices: Vec<usize> = match br.attachment {
+            AttachmentTarget::Trunk => trunk_spines
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.layer == br.attachment_layer || br.attachment_layer >= project.trunks.len())
+                .map(|(i, _)| i)
+                .collect(),
+            AttachmentTarget::Branch => branch_spines
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.layer == br.attachment_layer)
+                .map(|(i, _)| i)
+                .collect(),
+            AttachmentTarget::Branchlet => branchlet_spines
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.layer == br.attachment_layer)
+                .map(|(i, _)| i)
+                .collect(),
+        };
+        if parent_indices.is_empty() {
+            continue;
+        }
+
+        let segs = ((br.segments as f32 * tree_lod).round() as usize).clamp(2, 64);
+        let sides = ((br.sides as f32 * tree_lod).round() as usize).clamp(3, 32);
+        let mut verts = Vec::with_capacity(if show_br { br.count as usize * segs * (sides + 1) } else { 0 });
+        let mut idxs = Vec::with_capacity(if show_br { br.count as usize * segs * sides * 6 } else { 0 });
+        let mut bl_verts = Vec::new();
+        let mut bl_idxs = Vec::new();
+
+        let pmin = (br.position_min.min(br.position_max) / 100.0).clamp(0.0, 1.0);
+        let pmax = (br.position_max.max(br.position_min) / 100.0).clamp(0.0, 1.0);
+        let mut new_br_spines = Vec::with_capacity(br.count as usize);
+
+        for c in 0..br.count {
+            let p_slot = parent_indices[(c as usize) % parent_indices.len()];
+            let parent = match br.attachment {
+                AttachmentTarget::Trunk => &trunk_spines[p_slot],
+                AttachmentTarget::Branch => &branch_spines[p_slot],
+                AttachmentTarget::Branchlet => &branchlet_spines[p_slot],
+            };
+
+            let frac = if br.count > 1 { c as f32 / (br.count - 1) as f32 } else { 0.5 };
+            let t_attach = match br.position_mode {
+                PositionMode::Step => pmin + (pmax - pmin) * frac,
+                PositionMode::Random => rng.range(pmin, pmax),
+                PositionMode::Whorl => {
+                    let whorls = ((br.count as f32) / 4.0).ceil().max(1.0);
+                    let w_idx = (c as f32 / 4.0).floor();
+                    let wf = if whorls > 1.0 { w_idx / (whorls - 1.0) } else { 0.5 };
+                    (pmin + (pmax - pmin) * wf + rng.signed() * 0.015).clamp(pmin, pmax)
+                }
+            };
+
+            let anchor = parent.sample(t_attach);
+            let yaw_deg = match br.position_mode {
+                PositionMode::Whorl => (c % 4) as f32 * 90.0 + (c / 4) as f32 * 37.5 + rng.signed() * 14.0,
+                _ => br.yaw + br.yaw_increment * c as f32 + rng.signed() * 12.0,
+            };
+            let yaw_rad = yaw_deg.to_radians();
+            let pitch_scale = br.pitch_curve.sample(frac);
+            let pitch_rad = (br.pitch * pitch_scale + br.pitch_increment * c as f32).clamp(5.0, 175.0).to_radians();
+
+            let radial = (anchor.normal * yaw_rad.cos() + anchor.binormal * yaw_rad.sin()).normalize_or(Vec3::X);
+            let mut dir = (anchor.tangent * pitch_rad.cos() + radial * pitch_rad.sin()).normalize_or(radial);
+            if br.up_vector.abs() > 0.01 {
+                let uw = (br.up_vector / 100.0) * br.up_vector_curve.sample(frac);
+                dir = (dir + Vec3::Y * uw).normalize_or(dir);
+            }
+
+            let len_curve_val = br.length_curve.sample(frac).max(0.15);
+            let len_mode_mult = match br.length_mode {
+                DistributionMode::Decrease => len_curve_val,
+                DistributionMode::Increase => 0.35 + 0.65 * frac,
+                DistributionMode::Randomize => rng.range(0.55, 1.0) * len_curve_val,
+                DistributionMode::Constant => 1.0,
+            };
+            let b_len = (br.length + br.length_increment * c as f32).max(1.0) * len_mode_mult * unit_m;
+            let b_rad = if br.radius_inherit {
+                (anchor.radius * (br.radius / 100.0) * 0.65).max(0.0025)
+            } else {
+                (br.radius * 0.0008 * (g.global_tree_scale / 100.0)).max(0.0025)
+            };
+
+            let origin = anchor.pos + radial * (anchor.radius * 0.6 + br.attachment_offset * unit_m * 0.1);
+            let phase = rng.f32();
+            let b_spine = build_branch_spine(
+                bi,
+                origin,
+                dir,
+                anchor.tangent,
+                b_len,
+                b_rad,
+                segs,
+                br,
+                phase,
+                &mut rng,
+            );
+
+            if show_br {
+                emit_tube_mesh(
+                    &b_spine.nodes,
+                    sides,
+                    br.sides_reduction as usize,
+                    br.end_segment,
+                    g.show_stumps,
+                    br.scale_u / 100.0,
+                    br.scale_v / 100.0,
+                    br.scroll_u / 100.0,
+                    br.scroll_v / 100.0,
+                    if br.flare_weld { 0.2 } else { 0.0 },
+                    0.0,
+                    br.flare_radius / 100.0,
+                    0.0,
+                    1.0,
+                    &Curve::flare_base(),
+                    br.bellow / 100.0,
+                    br.bellow_freq,
+                    br.flatten / 100.0,
+                    br.radius_noise / 100.0,
+                    br.bark_color,
+                    phase,
+                    (br.wind_strength / 100.0).clamp(0.0, 1.0),
+                    &mut rng,
+                    &mut verts,
+                    &mut idxs,
+                );
+            }
+
+            // Branchlets attached along this branch
+            if br.branchlet_count > 0 {
+                let bl_segs = ((br.branchlet_segments as f32 * tree_lod).round() as usize).clamp(2, 32);
+                let bl_sides = ((br.branchlet_sides as f32 * tree_lod).round() as usize).clamp(3, 16);
+                for k in 0..br.branchlet_count {
+                    let kf = if br.branchlet_count > 1 { k as f32 / (br.branchlet_count - 1) as f32 } else { 0.5 };
+                    let bt = 0.22 + kf * 0.72;
+                    let b_anchor = b_spine.sample(bt);
+                    let side_sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                    let bl_pitch = br.branchlet_pitch.to_radians();
+                    let lat = (b_anchor.binormal * side_sign + b_anchor.normal * rng.signed() * 0.35).normalize_or(Vec3::X);
+                    let bl_dir = (b_anchor.tangent * bl_pitch.cos() + lat * bl_pitch.sin()).normalize_or(b_anchor.tangent);
+                    let bl_len = b_len * (br.branchlet_length_scale / 100.0) * (1.0 - 0.5 * kf);
+                    let bl_rad = (b_anchor.radius * (br.branchlet_radius_scale / 100.0)).max(0.0018);
+                    let bl_spine = build_branch_spine(
+                        bi,
+                        b_anchor.pos,
+                        bl_dir,
+                        b_anchor.normal,
+                        bl_len.max(0.02),
+                        bl_rad,
+                        bl_segs,
+                        br,
+                        rng.f32(),
+                        &mut rng,
+                    );
+                    if show_bl {
+                        emit_tube_mesh(
+                            &bl_spine.nodes,
+                            bl_sides,
+                            0,
+                            EndCapMode::Tapered,
+                            false,
+                            1.0,
+                            1.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            1.0,
+                            &Curve::constant(0.0),
+                            0.0,
+                            1.0,
+                            0.0,
+                            0.0,
+                            br.bark_color,
+                            bl_spine.phase,
+                            (br.wind_strength / 100.0 * 1.2).clamp(0.0, 1.0),
+                            &mut rng,
+                            &mut bl_verts,
+                            &mut bl_idxs,
+                        );
+                    }
+                    branchlet_spines.push(bl_spine);
+                    stats.actual_branchlets += 1;
+                }
+            }
+
+            new_br_spines.push(b_spine);
+            stats.actual_branches += 1;
+        }
+
+        branch_spines.extend(new_br_spines);
+
+        if show_br && !idxs.is_empty() {
+            stats.branch_triangles += idxs.len() / 3;
+            submeshes.push(SubMesh {
+                name: br.name.clone(),
+                kind: PartKind::Branch,
+                generator_index: bi,
+                vertices: verts,
+                indices: idxs,
+                base_color: br.bark_color,
+                texture_diffuse: br.texture.diffuse.clone(),
+                texture_normal: br.texture.normal.clone(),
+                texture_roughness: br.texture.roughness.clone(),
+                texture_translucency: br.texture.translucency.clone(),
+                alpha_test: false,
+                double_sided: false,
+            });
+        }
+        if show_bl && !bl_idxs.is_empty() {
+            stats.branchlet_triangles += bl_idxs.len() / 3;
+            submeshes.push(SubMesh {
+                name: format!("{} (Branchlets)", br.name),
+                kind: PartKind::Branchlet,
+                generator_index: bi,
+                vertices: bl_verts,
+                indices: bl_idxs,
+                base_color: br.bark_color,
+                texture_diffuse: br.texture.diffuse.clone(),
+                texture_normal: br.texture.normal.clone(),
+                texture_roughness: br.texture.roughness.clone(),
+                texture_translucency: br.texture.translucency.clone(),
+                alpha_test: false,
+                double_sided: false,
+            });
+        }
+    }
+
+    // Estimate canopy center for Tree-mode smooth leaf normals
+    let canopy_center = {
+        let mut sum = Vec3::ZERO;
+        let mut n = 0usize;
+        for s in branch_spines.iter().chain(trunk_spines.iter()) {
+            if let Some(last) = s.nodes.last() {
+                sum += last.pos;
+                n += 1;
+            }
+        }
+        if n > 0 { sum / n as f32 } else { Vec3::Y }
+    };
+
+    // ------------------------------------------------------------------
+    // 3. LEAVES / FRONDS / FLOWERS
+    // ------------------------------------------------------------------
+    for (li, leaf) in project.leaves.iter().enumerate() {
+        if !leaf.visible || leaf.count == 0 || !g.show_leaves || !is_gen_allowed(TabKind::Leaf, li) {
+            continue;
+        }
+        let target_count = ((leaf.count as f32 * leaf_lod).round() as usize).max(1);
+        let mut rng = Rng::from_seed_pair(g.seed ^ leaf.seed, 0x3000 + li as u32);
+
+        let host_spines: Vec<&Spine> = match leaf.attachment {
+            AttachmentTarget::Trunk => trunk_spines
+                .iter()
+                .filter(|s| s.layer == leaf.attachment_layer || leaf.attachment_layer >= project.trunks.len())
+                .collect(),
+            AttachmentTarget::Branch => {
+                let v: Vec<&Spine> = branch_spines
+                    .iter()
+                    .filter(|s| s.layer == leaf.attachment_layer || leaf.attachment_layer >= project.branches.len())
+                    .collect();
+                if v.is_empty() { trunk_spines.iter().collect() } else { v }
+            }
+            AttachmentTarget::Branchlet => {
+                let v: Vec<&Spine> = branchlet_spines
+                    .iter()
+                    .filter(|s| s.layer == leaf.attachment_layer)
+                    .collect();
+                if v.is_empty() { branch_spines.iter().collect() } else { v }
+            }
+        };
+        if host_spines.is_empty() {
+            continue;
+        }
+
+        let palette: Vec<[f32; 3]> = project
+            .color_sets
+            .iter()
+            .find(|cs| cs.name.eq_ignore_ascii_case(&leaf.color_set_name))
+            .map(|cs| {
+                cs.colors
+                    .iter()
+                    .map(|c| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0])
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let pmin = (leaf.position_min.min(leaf.position_max) / 100.0).clamp(0.0, 1.0);
+        let pmax = (leaf.position_max.max(leaf.position_min) / 100.0).clamp(0.0, 1.0);
+        let seg_u = leaf.sides.clamp(1, 8) as usize;
+        let seg_v = leaf.segments.clamp(1, 12) as usize;
+
+        let mut verts = Vec::with_capacity(target_count * (seg_u + 1) * (seg_v + 1));
+        let mut idxs = Vec::with_capacity(target_count * seg_u * seg_v * 6);
+        let mut occupied_cells: HashMap<(i32, i32, i32), Vec<Vec3>> = HashMap::new();
+        let prune_dist = if leaf.prune_overlap > 0.0 {
+            (leaf.prune_overlap / 100.0) * leaf.length * unit_m * 0.55
+        } else {
+            0.0
+        };
+
+        for k in 0..target_count {
+            let host = host_spines[k % host_spines.len()];
+            let frac = if target_count > 1 { k as f32 / (target_count - 1) as f32 } else { 0.5 };
+            let t_pos = match leaf.position_mode {
+                PositionMode::Step => pmin + (pmax - pmin) * ((k / host_spines.len()) as f32 / ((target_count / host_spines.len().max(1)).max(1) as f32)).clamp(0.0, 1.0),
+                PositionMode::Random | PositionMode::Whorl => rng.range(pmin, pmax),
+            };
+            let anchor = host.sample(t_pos);
+            let origin = anchor.pos + anchor.normal * (leaf.attachment_offset * unit_m * 0.1);
+
+            if prune_dist > 1e-5 {
+                let cell = (
+                    (origin.x / prune_dist).floor() as i32,
+                    (origin.y / prune_dist).floor() as i32,
+                    (origin.z / prune_dist).floor() as i32,
+                );
+                let mut skip = false;
+                if let Some(pts) = occupied_cells.get(&cell) {
+                    let d2 = prune_dist * prune_dist;
+                    if pts.iter().any(|p| p.distance_squared(origin) < d2) {
+                        skip = true;
+                    }
+                }
+                if skip {
+                    continue;
+                }
+                occupied_cells.entry(cell).or_default().push(origin);
+            }
+
+            let noise_scale = 1.0 + rng.signed() * (leaf.noise / 100.0) * 0.4;
+            let l_len = (leaf.length * 0.0085 * (g.global_tree_scale / 100.0)) * leaf.length_curve.sample(frac).max(0.2) * noise_scale;
+            let l_wid = (leaf.width * 0.0085 * (g.global_tree_scale / 100.0)) * leaf.width_curve.sample(frac).max(0.2) * noise_scale;
+
+            let yaw = (leaf.yaw + rng.signed() * leaf.yaw_variance).to_radians();
+            let pitch = (leaf.pitch + rng.signed() * leaf.pitch_variance).to_radians();
+            let roll = (leaf.roll + rng.signed() * leaf.roll_variance).to_radians();
+
+            // Local leaf frame aligned to host branch + randomized yaw/pitch/roll + gravity/sun
+            let mut fwd = (anchor.tangent * pitch.cos() + (anchor.normal * yaw.cos() + anchor.binormal * yaw.sin()) * pitch.sin()).normalize_or(Vec3::X);
+            if leaf.gravity.abs() > 0.1 {
+                fwd = (fwd - Vec3::Y * (leaf.gravity / 100.0) * 0.6).normalize_or(fwd);
+            }
+            if leaf.seek_sun.abs() > 0.1 {
+                fwd = (fwd + Vec3::Y * (leaf.seek_sun / 100.0) * 0.5).normalize_or(fwd);
+            }
+            let (_, mut right, mut up) = safe_frame(fwd, Vec3::Y);
+            let cr = roll.cos();
+            let sr = roll.sin();
+            let r2 = right * cr + up * sr;
+            let u2 = -right * sr + up * cr;
+            right = r2.normalize_or(Vec3::X);
+            up = u2.normalize_or(Vec3::Y);
+
+            let tint = if !palette.is_empty() {
+                let c = palette[rng.usize_range(palette.len())];
+                // Blend palette color with leaf tint
+                [
+                    0.5 * c[0] + 0.5 * leaf.color_tint[0],
+                    0.5 * c[1] + 0.5 * leaf.color_tint[1],
+                    0.5 * c[2] + 0.5 * leaf.color_tint[2],
+                ]
+            } else {
+                let jitter = 1.0 + rng.signed() * 0.12;
+                [
+                    (leaf.color_tint[0] * jitter).clamp(0.0, 1.0),
+                    (leaf.color_tint[1] * jitter).clamp(0.0, 1.0),
+                    (leaf.color_tint[2] * jitter).clamp(0.0, 1.0),
+                ]
+            };
+
+            let smooth_n = match leaf.smoothing_orientation {
+                SmoothingOrientation::Tree => (origin - canopy_center).normalize_or(Vec3::Y),
+                SmoothingOrientation::Branch => (origin - host.nodes[0].pos).normalize_or(Vec3::Y),
+                SmoothingOrientation::Leaf => up,
+            };
+            let smooth_w = (leaf.smoothing / 100.0).clamp(0.0, 1.0);
+            let frame_x = rng.usize_range(leaf.frames_x.max(1) as usize) as f32;
+            let frame_y = rng.usize_range(leaf.frames_y.max(1) as usize) as f32;
+
+            let passes = if leaf.back_faces == BackFaceMode::CrossQuad { 2 } else { 1 };
+            for pass in 0..passes {
+                let (pright, pup) = if pass == 0 {
+                    (right, up)
+                } else {
+                    (up, -right)
+                };
+                emit_leaf_card(
+                    origin,
+                    fwd,
+                    pright,
+                    pup,
+                    l_len,
+                    l_wid,
+                    seg_u,
+                    seg_v,
+                    leaf,
+                    tint,
+                    smooth_n,
+                    smooth_w,
+                    host.phase,
+                    frame_x,
+                    frame_y,
+                    &mut verts,
+                    &mut idxs,
+                );
+            }
+            stats.actual_leaves += 1;
+        }
+
+        if !idxs.is_empty() {
+            stats.leaf_triangles += idxs.len() / 3;
+            submeshes.push(SubMesh {
+                name: leaf.name.clone(),
+                kind: PartKind::Leaf,
+                generator_index: li,
+                vertices: verts,
+                indices: idxs,
+                base_color: leaf.color_tint,
+                texture_diffuse: leaf.texture.diffuse.clone(),
+                texture_normal: leaf.texture.normal.clone(),
+                texture_roughness: leaf.texture.roughness.clone(),
+                texture_translucency: leaf.texture.translucency.clone(),
+                alpha_test: leaf.alpha_test,
+                double_sided: leaf.back_faces != BackFaceMode::SingleSided,
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 4. MESH GENERATORS (Primitives + Custom OBJ)
+    // ------------------------------------------------------------------
+    for (mi, mg) in project.meshes.iter().enumerate() {
+        if !mg.visible || mg.count == 0 || !g.show_meshes || !is_gen_allowed(TabKind::Mesh, mi) {
+            continue;
+        }
+        let mut rng = Rng::from_seed_pair(g.seed ^ mg.seed, 0x4000 + mi as u32);
+        let host_spines: Vec<&Spine> = match mg.attachment {
+            AttachmentTarget::Trunk => trunk_spines.iter().collect(),
+            AttachmentTarget::Branch => {
+                if branch_spines.is_empty() { trunk_spines.iter().collect() } else { branch_spines.iter().collect() }
+            }
+            AttachmentTarget::Branchlet => {
+                if branchlet_spines.is_empty() { branch_spines.iter().collect() } else { branchlet_spines.iter().collect() }
+            }
+        };
+        if host_spines.is_empty() {
+            continue;
+        }
+
+        let (proto_v, proto_i) = build_primitive_or_custom(mg);
+        if proto_i.is_empty() {
+            continue;
+        }
+
+        let mut verts = Vec::with_capacity(proto_v.len() * mg.count as usize);
+        let mut idxs = Vec::with_capacity(proto_i.len() * mg.count as usize);
+        let pmin = (mg.position_min.min(mg.position_max) / 100.0).clamp(0.0, 1.0);
+        let pmax = (mg.position_max.max(mg.position_min) / 100.0).clamp(0.0, 1.0);
+
+        for k in 0..mg.count as usize {
+            let host = host_spines[k % host_spines.len()];
+            let anchor = host.sample(rng.range(pmin, pmax));
+            let s = (mg.scale / 100.0) * (g.global_tree_scale / 1000.0) * 0.25;
+            let scale_v = Vec3::new(
+                s * (mg.size_xyz[0] / 25.0),
+                s * (mg.size_xyz[1] / 25.0),
+                s * (mg.size_xyz[2] / 25.0),
+            );
+            let rot = Quat::from_euler(
+                EulerRot::YXZ,
+                (mg.yaw + rng.signed() * 180.0).to_radians(),
+                mg.pitch.to_radians(),
+                mg.roll.to_radians(),
+            );
+            let pos = anchor.pos
+                + Vec3::new(mg.offset_xyz[0], mg.offset_xyz[1], mg.offset_xyz[2]) * unit_m;
+
+            let base_idx = verts.len() as u32;
+            for pv in &proto_v {
+                let wp = pos + rot * (Vec3::from_array(pv.pos) * scale_v);
+                let wn = (rot * Vec3::from_array(pv.normal)).normalize_or(Vec3::Y);
+                verts.push(Vertex {
+                    pos: wp.to_array(),
+                    normal: wn.to_array(),
+                    uv: pv.uv,
+                    color: [mg.tint_color[0], mg.tint_color[1], mg.tint_color[2], 1.0],
+                    wind: [host.phase, mg.wind_strength / 100.0, mg.flutter_strength / 100.0, 1.0],
+                });
+            }
+            for &pi in &proto_i {
+                idxs.push(base_idx + pi);
+            }
+            stats.actual_meshes += 1;
+        }
+
+        if !idxs.is_empty() {
+            stats.mesh_triangles += idxs.len() / 3;
+            submeshes.push(SubMesh {
+                name: mg.name.clone(),
+                kind: PartKind::Mesh,
+                generator_index: mi,
+                vertices: verts,
+                indices: idxs,
+                base_color: mg.tint_color,
+                texture_diffuse: mg.texture.diffuse.clone(),
+                texture_normal: mg.texture.normal.clone(),
+                texture_roughness: mg.texture.roughness.clone(),
+                texture_translucency: mg.texture.translucency.clone(),
+                alpha_test: mg.alpha_test,
+                double_sided: mg.double_sided,
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 5. Global selection transform + bounding box & summary stats
+    // ------------------------------------------------------------------
+    let has_xform = g.position_offset != [0.0, 0.0, 0.0]
+        || g.rotation_deg != [0.0, 0.0, 0.0]
+        || g.scale_xyz != [100.0, 100.0, 100.0];
+    let rot_q = if has_xform {
+        Quat::from_euler(
+            EulerRot::YXZ,
+            g.rotation_deg[1].to_radians(),
+            g.rotation_deg[0].to_radians(),
+            g.rotation_deg[2].to_radians(),
+        )
+    } else {
+        Quat::IDENTITY
+    };
+    let scl = Vec3::new(g.scale_xyz[0] / 100.0, g.scale_xyz[1] / 100.0, g.scale_xyz[2] / 100.0);
+    let tr = Vec3::from_array(g.position_offset) * unit_m;
+
+    let mut bbox = BoundingBox::empty();
+    for sm in &mut submeshes {
+        if has_xform {
+            for v in &mut sm.vertices {
+                let p = tr + rot_q * (Vec3::from_array(v.pos) * scl);
+                let n = (rot_q * Vec3::from_array(v.normal)).normalize_or(Vec3::Y);
+                v.pos = p.to_array();
+                v.normal = n.to_array();
+                bbox.include(v.pos);
+            }
+        } else {
+            for v in &sm.vertices {
+                bbox.include(v.pos);
+            }
+        }
+        stats.total_vertices += sm.vertices.len();
+        stats.total_triangles += sm.indices.len() / 3;
+    }
+
+    let sz = bbox.size();
+    stats.width_m = sz[0];
+    stats.height_m = sz[1];
+    stats.depth_m = sz[2];
+    stats.build_time_us = t_start.elapsed().as_micros() as u64;
+
+    TreeMesh {
+        submeshes,
+        bbox,
+        stats,
+    }
+}
+
+fn rotate_around_axis(v: Vec3, axis: Vec3, angle_rad: f32) -> Vec3 {
+    Quat::from_axis_angle(axis.normalize_or(Vec3::X), angle_rad) * v
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_trunk_spine(
+    layer: usize,
+    origin: Vec3,
+    init_dir: Vec3,
+    init_normal: Vec3,
+    total_len: f32,
+    base_rad: f32,
+    segs: usize,
+    trunk: &TrunkGenerator,
+    bend_deg: f32,
+    turn_deg: f32,
+    twist_deg: f32,
+    phase: f32,
+    rng: &mut Rng,
+) -> Spine {
+    let mut nodes = Vec::with_capacity(segs + 1);
+    let step_len = total_len / segs.max(1) as f32;
+    let mut pos = origin;
+    let (mut dir, mut norm, mut binorm) = safe_frame(init_dir, init_normal);
+
+    let bend_step = bend_deg.to_radians() / segs.max(1) as f32;
+    let turn_step = turn_deg.to_radians() / segs.max(1) as f32;
+    let twist_step = twist_deg.to_radians() / segs.max(1) as f32;
+
+    for i in 0..=segs {
+        let t = i as f32 / segs.max(1) as f32;
+        let r = (base_rad * trunk.radius_curve.sample(t).max(0.02)).max(0.0015);
+        nodes.push(SpineNode {
+            pos,
+            tangent: dir,
+            normal: norm,
+            binormal: binorm,
+            radius: r,
+            t,
+        });
+        if i == segs {
+            break;
+        }
+        // Apply bend, turn, crinkliness, sine/cosine, gravity, seek_sun
+        let mut next_dir = dir;
+        let bc = trunk.bend_curve.sample(t);
+        let tc = trunk.turn_curve.sample(t);
+        next_dir = rotate_around_axis(next_dir, norm, bend_step * bc);
+        next_dir = rotate_around_axis(next_dir, binorm, turn_step * tc);
+
+        if trunk.crinkliness > 0.01 {
+            let ca = (trunk.crinkliness / 100.0) * 0.25 * trunk.crinkliness_curve.sample(t);
+            next_dir = (next_dir + norm * (rng.signed() * ca * (trunk.crinkliness_x / 10.0)) + binorm * (rng.signed() * ca * (trunk.crinkliness_z / 10.0))).normalize_or(next_dir);
+        }
+        if trunk.sine.abs() > 0.01 {
+            let sw = (t * trunk.sine_freq * TAU).sin() * (trunk.sine / 100.0) * 0.25;
+            next_dir = (next_dir + norm * sw).normalize_or(next_dir);
+        }
+        if trunk.cosine.abs() > 0.01 {
+            let cw = (t * trunk.cosine_freq * TAU).cos() * (trunk.cosine / 100.0) * 0.25;
+            next_dir = (next_dir + binorm * cw).normalize_or(next_dir);
+        }
+        if trunk.gravity.abs() > 0.01 {
+            let gw = (trunk.gravity / 100.0) * 0.12 * trunk.gravity_curve.sample(t);
+            next_dir = (next_dir - Vec3::Y * gw).normalize_or(next_dir);
+        }
+        if trunk.seek_sun.abs() > 0.01 {
+            let sw = (trunk.seek_sun / 100.0) * 0.12 * trunk.seek_sun_curve.sample(t);
+            next_dir = (next_dir + Vec3::Y * sw).normalize_or(next_dir);
+        }
+
+        let (nt, mut nn, nb) = safe_frame(next_dir, norm);
+        if twist_step.abs() > 1e-6 {
+            nn = rotate_around_axis(nn, nt, twist_step);
+        }
+        dir = nt;
+        norm = nn;
+        binorm = dir.cross(norm).normalize_or(nb);
+        pos += dir * step_len;
+    }
+
+    Spine { layer, nodes, phase }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_branch_spine(
+    layer: usize,
+    origin: Vec3,
+    init_dir: Vec3,
+    init_normal: Vec3,
+    total_len: f32,
+    base_rad: f32,
+    segs: usize,
+    br: &BranchGenerator,
+    phase: f32,
+    rng: &mut Rng,
+) -> Spine {
+    let mut nodes = Vec::with_capacity(segs + 1);
+    let step_len = total_len / segs.max(1) as f32;
+    let mut pos = origin;
+    let (mut dir, mut norm, mut binorm) = safe_frame(init_dir, init_normal);
+
+    let bend_step = rng.range(br.bend_min, br.bend_max).to_radians() / segs.max(1) as f32;
+    let turn_step = rng.range(br.turn_min, br.turn_max).to_radians() / segs.max(1) as f32;
+
+    for i in 0..=segs {
+        let t = i as f32 / segs.max(1) as f32;
+        let r = (base_rad * br.radius_curve.sample(t).max(0.03)).max(0.0012);
+        nodes.push(SpineNode {
+            pos,
+            tangent: dir,
+            normal: norm,
+            binormal: binorm,
+            radius: r,
+            t,
+        });
+        if i == segs {
+            break;
+        }
+        let mut next_dir = dir;
+        next_dir = rotate_around_axis(next_dir, norm, bend_step * br.bend_curve.sample(t));
+        next_dir = rotate_around_axis(next_dir, binorm, turn_step * br.turn_curve.sample(t));
+
+        if br.crinkliness > 0.01 {
+            let ca = (br.crinkliness / 100.0) * 0.25 * br.crinkliness_curve.sample(t);
+            next_dir = (next_dir + norm * (rng.signed() * ca) + binorm * (rng.signed() * ca)).normalize_or(next_dir);
+        }
+        if br.gravity.abs() > 0.01 {
+            let gw = (br.gravity / 100.0) * 0.20 * br.gravity_curve.sample(t);
+            next_dir = (next_dir - Vec3::Y * gw).normalize_or(next_dir);
+        }
+        if br.seek_sun.abs() > 0.01 {
+            let sw = (br.seek_sun / 100.0) * 0.16 * br.seek_sun_curve.sample(t);
+            next_dir = (next_dir + Vec3::Y * sw).normalize_or(next_dir);
+        }
+
+        let (nt, nn, nb) = safe_frame(next_dir, norm);
+        dir = nt;
+        norm = nn;
+        binorm = nb;
+        pos += dir * step_len;
+    }
+
+    Spine { layer, nodes, phase }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_tube_mesh(
+    nodes: &[SpineNode],
+    sides: usize,
+    _sides_reduction: usize,
+    end_cap: EndCapMode,
+    allow_stump_cap: bool,
+    scale_u: f32,
+    scale_v: f32,
+    scroll_u: f32,
+    scroll_v: f32,
+    base_flare: f32,
+    flare_sides: f32,
+    flare_radius: f32,
+    flare_amp: f32,
+    flare_freq: f32,
+    flare_curve: &crate::curve::Curve,
+    bellow: f32,
+    bellow_freq: f32,
+    flatten: f32,
+    radius_noise: f32,
+    bark_color: [f32; 3],
+    phase: f32,
+    wind_weight: f32,
+    rng: &mut Rng,
+    verts: &mut Vec<Vertex>,
+    idxs: &mut Vec<u32>,
+) {
+    if nodes.len() < 2 || sides < 3 {
+        return;
+    }
+    let ring_stride = (sides + 1) as u32;
+    let base_v = verts.len() as u32;
+
+    let mut cum_len = 0.0f32;
+    let mut prev_pos = nodes[0].pos;
+    let flat_scale = (1.0 - flatten * 0.75).clamp(0.15, 1.0);
+
+    for (ri, node) in nodes.iter().enumerate() {
+        if ri > 0 {
+            cum_len += node.pos.distance(prev_pos);
+            prev_pos = node.pos;
+        }
+        let is_tip = ri + 1 == nodes.len();
+        let tip_scale = if is_tip && end_cap == EndCapMode::Tapered { 0.08 } else { 1.0 };
+        let flare_w = if base_flare > 0.001 {
+            flare_curve.sample(node.t) * base_flare
+        } else {
+            0.0
+        };
+        let bellow_mult = if bellow.abs() > 0.001 {
+            1.0 + (node.t * bellow_freq * TAU).sin() * bellow * 0.25
+        } else {
+            1.0
+        };
+
+        for si in 0..=sides {
+            let u = si as f32 / sides as f32;
+            let ang = u * TAU;
+            let ca = ang.cos();
+            let sa = ang.sin();
+
+            let mut rad = node.radius * tip_scale * bellow_mult;
+            if flare_w > 0.001 {
+                let flute = if flare_sides > 0.5 {
+                    0.5 + 0.5 * (ang * flare_freq.max(flare_sides)).cos()
+                } else {
+                    1.0
+                };
+                rad *= 1.0 + flare_w * (flare_radius + flute * flare_amp);
+            }
+            if radius_noise > 0.001 && si < sides {
+                rad *= 1.0 + rng.signed() * radius_noise * 0.15;
+            }
+
+            let local_n = (node.normal * ca + node.binormal * (sa * flat_scale)).normalize_or(node.normal);
+            let p = node.pos + (node.normal * (ca * rad) + node.binormal * (sa * rad * flat_scale));
+            let v_coord = cum_len * scale_v * 1.2 + scroll_v;
+            let u_coord = u * scale_u + scroll_u;
+
+            verts.push(Vertex {
+                pos: p.to_array(),
+                normal: local_n.to_array(),
+                uv: [u_coord, v_coord],
+                color: [bark_color[0], bark_color[1], bark_color[2], 1.0],
+                wind: [phase, node.t * wind_weight, 0.0, 1.0],
+            });
+        }
+    }
+
+    for ri in 0..(nodes.len() - 1) {
+        let row0 = base_v + ri as u32 * ring_stride;
+        let row1 = row0 + ring_stride;
+        for si in 0..sides as u32 {
+            let a = row0 + si;
+            let b = row0 + si + 1;
+            let c = row1 + si + 1;
+            let d = row1 + si;
+            idxs.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+
+    // End cap for Caped / Tapered mode
+    if allow_stump_cap && end_cap != EndCapMode::Open {
+        let last = &nodes[nodes.len() - 1];
+        let center_idx = verts.len() as u32;
+        verts.push(Vertex {
+            pos: last.pos.to_array(),
+            normal: last.tangent.to_array(),
+            uv: [0.5, 0.5],
+            color: [bark_color[0], bark_color[1], bark_color[2], 1.0],
+            wind: [phase, wind_weight, 0.0, 1.0],
+        });
+        let last_row = base_v + (nodes.len() - 1) as u32 * ring_stride;
+        for si in 0..sides as u32 {
+            idxs.extend_from_slice(&[center_idx, last_row + si, last_row + si + 1]);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_leaf_card(
+    origin: Vec3,
+    fwd: Vec3,
+    right: Vec3,
+    up: Vec3,
+    length: f32,
+    width: f32,
+    seg_u: usize,
+    seg_v: usize,
+    leaf: &LeafGenerator,
+    tint: [f32; 3],
+    smooth_normal: Vec3,
+    smooth_weight: f32,
+    phase: f32,
+    frame_x: f32,
+    frame_y: f32,
+    verts: &mut Vec<Vertex>,
+    idxs: &mut Vec<u32>,
+) {
+    let base_v = verts.len() as u32;
+    let bend_rad = leaf.bend.to_radians();
+    let fold_rad = leaf.fold.to_radians();
+    let fx = leaf.frames_x.max(1) as f32;
+    let fy = leaf.frames_y.max(1) as f32;
+    let uv_rot = leaf.rotate_45;
+
+    for iv in 0..=seg_v {
+        let v = iv as f32 / seg_v as f32;
+        let taper = if leaf.diamond {
+            1.0 - (v * 2.0 - 1.0).abs()
+        } else if leaf.side_tapered {
+            (v * PI).sin().max(0.15)
+        } else {
+            1.0
+        };
+        let bend_drop = -v * v * length * bend_rad.sin() * 0.45;
+        let along = v * length * (1.0 - 0.15 * v * bend_rad.sin().abs());
+
+        for iu in 0..=seg_u {
+            let u = iu as f32 / seg_u as f32;
+            let centered = (u - 0.5) * 2.0; // -1..+1
+            let x_off = centered * (width * 0.5) * taper;
+            let fold_z = centered.abs() * (width * 0.25) * fold_rad.sin();
+            let cone_z = if leaf.cone { (1.0 - centered.abs()) * width * 0.18 } else { 0.0 };
+
+            let p = origin + fwd * along + right * x_off + up * (bend_drop + fold_z + cone_z);
+            let n = up.lerp(smooth_normal, smooth_weight).normalize_or(up);
+
+            let mut tu = if leaf.flip_h { 1.0 - u } else { u };
+            let mut tv = if leaf.flip_v { v } else { 1.0 - v };
+            if uv_rot {
+                let du = tu - 0.5;
+                let dv = tv - 0.5;
+                let c = std::f32::consts::FRAC_1_SQRT_2;
+                tu = (0.5 + (du * c - dv * c) * 0.72).clamp(0.0, 1.0);
+                tv = (0.5 + (du * c + dv * c) * 0.72).clamp(0.0, 1.0);
+            }
+            let final_u = (frame_x + tu) / fx;
+            let final_v = (frame_y + tv) / fy;
+
+            verts.push(Vertex {
+                pos: p.to_array(),
+                normal: n.to_array(),
+                uv: [final_u, final_v],
+                color: [tint[0], tint[1], tint[2], 1.0],
+                wind: [
+                    phase,
+                    leaf.wind_strength / 100.0,
+                    (v * leaf.flutter_strength / 100.0).clamp(0.0, 1.0),
+                    1.0,
+                ],
+            });
+        }
+    }
+
+    let stride = (seg_u + 1) as u32;
+    for iv in 0..seg_v as u32 {
+        for iu in 0..seg_u as u32 {
+            let a = base_v + iv * stride + iu;
+            let b = a + 1;
+            let c = a + stride + 1;
+            let d = a + stride;
+            idxs.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+}
+
+fn build_primitive_or_custom(mg: &MeshGenerator) -> (Vec<Vertex>, Vec<u32>) {
+    if mg.primitive == PrimitiveType::CustomObj {
+        if let Some(ref path) = mg.custom_mesh_path {
+            if let Ok(loaded) = load_obj_mesh(path) {
+                if !loaded.1.is_empty() {
+                    return loaded;
+                }
+            }
+        }
+    }
+    let sides = mg.primitive_sides.clamp(3, 48) as usize;
+    let segs = mg.primitive_segments.clamp(2, 48) as usize;
+    match mg.primitive {
+        PrimitiveType::Box => build_box_mesh(),
+        PrimitiveType::Cylinder => build_cylinder_mesh(sides, false),
+        PrimitiveType::Cone => build_cylinder_mesh(sides, true),
+        PrimitiveType::Sphere | PrimitiveType::CustomObj => build_sphere_mesh(sides, segs),
+    }
+}
+
+fn build_sphere_mesh(sides: usize, segs: usize) -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::with_capacity((segs + 1) * (sides + 1));
+    let mut idxs = Vec::with_capacity(segs * sides * 6);
+    for iy in 0..=segs {
+        let v = iy as f32 / segs as f32;
+        let phi = v * PI;
+        for ix in 0..=sides {
+            let u = ix as f32 / sides as f32;
+            let theta = u * TAU;
+            let n = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
+            verts.push(Vertex {
+                pos: (n * 0.5).to_array(),
+                normal: n.to_array(),
+                uv: [u, v],
+                color: [1.0; 4],
+                wind: [0.0, 0.0, 0.0, 1.0],
+            });
+        }
+    }
+    let stride = (sides + 1) as u32;
+    for iy in 0..segs as u32 {
+        for ix in 0..sides as u32 {
+            let a = iy * stride + ix;
+            let b = a + 1;
+            let c = a + stride + 1;
+            let d = a + stride;
+            idxs.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+    (verts, idxs)
+}
+
+fn build_cylinder_mesh(sides: usize, cone: bool) -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let r_top = if cone { 0.001 } else { 0.5 };
+    for iy in 0..=1 {
+        let y = if iy == 0 { -0.5 } else { 0.5 };
+        let r = if iy == 0 { 0.5 } else { r_top };
+        for ix in 0..=sides {
+            let u = ix as f32 / sides as f32;
+            let a = u * TAU;
+            let n = Vec3::new(a.cos(), if cone { 0.45 } else { 0.0 }, a.sin()).normalize_or(Vec3::X);
+            verts.push(Vertex {
+                pos: [a.cos() * r, y, a.sin() * r],
+                normal: n.to_array(),
+                uv: [u, iy as f32],
+                color: [1.0; 4],
+                wind: [0.0, 0.0, 0.0, 1.0],
+            });
+        }
+    }
+    let stride = (sides + 1) as u32;
+    for ix in 0..sides as u32 {
+        let a = ix;
+        let b = ix + 1;
+        let c = stride + ix + 1;
+        let d = stride + ix;
+        idxs.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+    (verts, idxs)
+}
+
+fn build_box_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+        ([0.0, 0.0, 1.0], [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5]]),
+        ([0.0, 0.0, -1.0], [[0.5, -0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]]),
+        ([1.0, 0.0, 0.0], [[0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5]]),
+        ([-1.0, 0.0, 0.0], [[-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5]]),
+        ([0.0, 1.0, 0.0], [[-0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5]]),
+        ([0.0, -1.0, 0.0], [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5]]),
+    ];
+    let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let mut verts = Vec::with_capacity(24);
+    let mut idxs = Vec::with_capacity(36);
+    for (n, corners) in faces {
+        let base = verts.len() as u32;
+        for i in 0..4 {
+            verts.push(Vertex {
+                pos: corners[i],
+                normal: n,
+                uv: uvs[i],
+                color: [1.0; 4],
+                wind: [0.0, 0.0, 0.0, 1.0],
+            });
+        }
+        idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    (verts, idxs)
+}
+
+pub fn load_obj_mesh(path: &str) -> Result<(Vec<Vertex>, Vec<u32>), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Failed reading OBJ '{path}': {e}"))?;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut verts: Vec<Vertex> = Vec::new();
+    let mut idxs: Vec<u32> = Vec::new();
+
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("v ") {
+            let p: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+            if p.len() >= 3 {
+                positions.push([p[0], p[1], p[2]]);
+            }
+        } else if let Some(rest) = line.strip_prefix("vn ") {
+            let p: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+            if p.len() >= 3 {
+                normals.push([p[0], p[1], p[2]]);
+            }
+        } else if let Some(rest) = line.strip_prefix("vt ") {
+            let p: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+            if p.len() >= 2 {
+                uvs.push([p[0], p[1]]);
+            }
+        } else if let Some(rest) = line.strip_prefix("f ") {
+            let tokens: Vec<&str> = rest.split_whitespace().collect();
+            if tokens.len() < 3 {
+                continue;
+            }
+            let mut face_indices = Vec::with_capacity(tokens.len());
+            for tok in tokens {
+                let parts: Vec<&str> = tok.split('/').collect();
+                let vi = parts.first().and_then(|s| s.parse::<isize>().ok()).unwrap_or(1);
+                let ti = parts.get(1).and_then(|s| s.parse::<isize>().ok()).unwrap_or(0);
+                let ni = parts.get(2).and_then(|s| s.parse::<isize>().ok()).unwrap_or(0);
+                let pi = if vi < 0 { (positions.len() as isize + vi) as usize } else { (vi - 1).max(0) as usize };
+                let pos = *positions.get(pi).unwrap_or(&[0.0, 0.0, 0.0]);
+                let uv = if ti != 0 {
+                    let ui = if ti < 0 { (uvs.len() as isize + ti) as usize } else { (ti - 1).max(0) as usize };
+                    *uvs.get(ui).unwrap_or(&[0.0, 0.0])
+                } else {
+                    [0.0, 0.0]
+                };
+                let norm = if ni != 0 {
+                    let n_i = if ni < 0 { (normals.len() as isize + ni) as usize } else { (ni - 1).max(0) as usize };
+                    *normals.get(n_i).unwrap_or(&[0.0, 1.0, 0.0])
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                let idx = verts.len() as u32;
+                verts.push(Vertex {
+                    pos,
+                    normal: norm,
+                    uv,
+                    color: [1.0; 4],
+                    wind: [0.0, 0.0, 0.0, 1.0],
+                });
+                face_indices.push(idx);
+            }
+            for k in 1..(face_indices.len() - 1) {
+                idxs.extend_from_slice(&[face_indices[0], face_indices[k], face_indices[k + 1]]);
+            }
+        }
+    }
+    Ok((verts, idxs))
+}
+
+#[allow(dead_code)]
+fn _unused_imports_check(_: Mat3, _: Vec2) {}

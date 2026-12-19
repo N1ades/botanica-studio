@@ -1,0 +1,7 @@
+/target/
+/exports/
+/sample_cache/
+*.pdb
+*.log
+.DS_Store
+Thumbs.db

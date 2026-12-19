@@ -1,0 +1,17 @@
+[package]
+name = "tree-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nyades-tree"
+path = "src/main.rs"
+
+[dependencies]
+tree-core = { path = "../tree-core" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+image.workspace = true
+bytemuck.workspace = true
