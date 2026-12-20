@@ -12,15 +12,51 @@ pub const PRESET_NAMES: &[&str] = &[
     "oak",
     "birch",
     "maple",
+    "autumn_maple",
+    "sakura",
+    "bonsai",
     "pine",
+    "alpine_pine",
     "willow",
     "fir",
+    "cypress",
+    "redwood",
+    "acacia",
+    "baobab",
+    "apple_blossom",
+    "dead_tree",
     "bamboo",
     "palm",
+    "tropical_fern",
     "bush",
     "stump",
     "branch_only",
 ];
+
+pub const BIOME_NAMES: &[&str] = &[
+    "temperate_forest",
+    "japanese_garden",
+    "boreal_taiga",
+    "savanna_desert",
+    "tropical_jungle",
+    "winter_alpine",
+];
+
+/// Build a full TextureSet from a built-in `proc://` URI (zero external assets required!).
+pub fn proc_tex_set(base_uri: &str) -> TextureSet {
+    TextureSet {
+        diffuse: Some(base_uri.to_string()),
+        normal: Some(crate::proc_tex::companion_uri(base_uri, "normal")),
+        roughness: Some(crate::proc_tex::companion_uri(base_uri, "roughness")),
+        translucency: if base_uri.starts_with("proc://leaf/") {
+            Some(crate::proc_tex::companion_uri(base_uri, "translucency"))
+        } else {
+            None
+        },
+        displacement: None,
+        alpha_mask: None,
+    }
+}
 
 fn default_texture_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -86,11 +122,18 @@ fn scan_texture_library_uncached() -> serde_json::Value {
     stump.sort();
     samples.sort();
 
+    // Always prepend built-in zero-asset procedural PBR textures so every user has instant PBR materials!
+    let mut all_bark: Vec<String> = crate::proc_tex::PROC_BARK_URIS.iter().map(|s| s.to_string()).collect();
+    all_bark.extend(bark);
+    let mut all_leaves: Vec<String> = crate::proc_tex::PROC_LEAF_URIS.iter().map(|s| s.to_string()).collect();
+    all_leaves.extend(leaves);
+
     serde_json::json!({
         "presets": PRESET_NAMES,
+        "biomes": BIOME_NAMES,
         "textures": {
-            "bark": bark,
-            "leaves": leaves,
+            "bark": all_bark,
+            "leaves": all_leaves,
             "stump": stump,
             "sample_textures": samples,
         }
@@ -120,14 +163,39 @@ fn collect_files_by_ext(dir: &Path, ext: &str, out: &mut Vec<String>, limit: usi
 }
 
 fn tex_set(diffuse: &[&str], normal: &[&str], roughness: &[&str], trans: &[&str]) -> TextureSet {
-    TextureSet {
-        diffuse: find_installed_texture(diffuse),
-        normal: find_installed_texture(normal),
-        roughness: find_installed_texture(roughness),
-        translucency: find_installed_texture(trans),
-        displacement: None,
-        alpha_mask: None,
+    let found_d = find_installed_texture(diffuse);
+    if found_d.is_some() {
+        return TextureSet {
+            diffuse: found_d,
+            normal: find_installed_texture(normal),
+            roughness: find_installed_texture(roughness),
+            translucency: find_installed_texture(trans),
+            displacement: None,
+            alpha_mask: None,
+        };
     }
+    // Zero-asset fallback to built-in procedural PBR textures based on path hint
+    let hint = diffuse.first().copied().unwrap_or("").to_ascii_lowercase();
+    let fallback_uri = if hint.contains("bark") {
+        if hint.contains("birch") { "proc://bark/birch_peeling" }
+        else if hint.contains("pine") || hint.contains("bark06") { "proc://bark/pine_scaly" }
+        else { "proc://bark/oak_fissured" }
+    } else if hint.contains("spruce") || hint.contains("pine") || hint.contains("fir") {
+        "proc://leaf/spruce_needles"
+    } else if hint.contains("birch") {
+        "proc://leaf/birch_leaves"
+    } else if hint.contains("maple") {
+        "proc://leaf/maple_autumn"
+    } else if hint.contains("palm") {
+        "proc://leaf/palm_frond"
+    } else if hint.contains("fern") {
+        "proc://leaf/fern_blade"
+    } else if !hint.is_empty() {
+        "proc://leaf/oak_cluster"
+    } else {
+        return TextureSet::default();
+    };
+    proc_tex_set(fallback_uri)
 }
 
 pub fn build_preset(name: &str) -> Result<TreeProject, String> {
@@ -137,15 +205,78 @@ pub fn build_preset(name: &str) -> Result<TreeProject, String> {
         "oak" => Ok(preset_oak()),
         "birch" => Ok(preset_birch()),
         "maple" => Ok(preset_maple()),
+        "autumn_maple" | "maple_autumn" => Ok(preset_autumn_maple()),
+        "sakura" | "cherry" | "cherry_blossom" => Ok(preset_sakura()),
+        "bonsai" => Ok(preset_bonsai()),
         "pine" => Ok(preset_pine()),
+        "alpine_pine" | "snow_pine" => Ok(preset_alpine_pine()),
         "willow" => Ok(preset_willow()),
         "fir" => Ok(preset_fir()),
+        "cypress" => Ok(preset_cypress()),
+        "redwood" | "sequoia" => Ok(preset_redwood()),
+        "acacia" => Ok(preset_acacia()),
+        "baobab" => Ok(preset_baobab()),
+        "apple_blossom" | "orchard" => Ok(preset_apple_blossom()),
+        "dead_tree" | "dead" | "snag" => Ok(preset_dead_tree()),
         "bamboo" => Ok(preset_bamboo()),
         "palm" => Ok(preset_palm()),
+        "tropical_fern" | "fern" => Ok(preset_tropical_fern()),
         "bush" => Ok(preset_bush()),
         "stump" => Ok(preset_stump()),
         "branch_only" | "branch" => Ok(preset_branch_only()),
         _ => Err(format!("Unknown preset '{name}'. Available: {:?}", PRESET_NAMES)),
+    }
+}
+
+/// Return species recipes `(preset_name, role_tag, scale_mult, seed_offset)` for a cohesive biome pack.
+pub fn biome_species_recipes(biome: &str) -> Result<Vec<(&'static str, &'static str, f32, u32)>, String> {
+    match biome.trim().to_ascii_lowercase().as_str() {
+        "temperate_forest" | "forest" => Ok(vec![
+            ("oak", "hero", 1.15, 11),
+            ("birch", "medium", 1.0, 23),
+            ("maple", "medium", 0.95, 37),
+            ("oak", "sapling", 0.55, 53),
+            ("bush", "understory", 0.9, 71),
+            ("dead_tree", "snag", 0.85, 89),
+        ]),
+        "japanese_garden" | "japan" | "sakura" => Ok(vec![
+            ("sakura", "hero", 1.10, 14),
+            ("autumn_maple", "accent", 0.95, 29),
+            ("bonsai", "sculpted", 1.0, 41),
+            ("bamboo", "grove", 1.05, 59),
+            ("willow", "waterside", 0.90, 73),
+            ("bush", "moss_shrub", 0.75, 97),
+        ]),
+        "boreal_taiga" | "taiga" | "conifer" => Ok(vec![
+            ("spruce", "hero", 1.20, 17),
+            ("fir", "tall", 1.10, 31),
+            ("pine", "medium", 1.0, 47),
+            ("spruce", "young", 0.58, 61),
+            ("stump", "detail", 1.0, 79),
+            ("dead_tree", "snag", 0.9, 101),
+        ]),
+        "savanna_desert" | "savanna" => Ok(vec![
+            ("acacia", "hero", 1.12, 19),
+            ("baobab", "ancient", 1.05, 35),
+            ("acacia", "small", 0.72, 51),
+            ("dead_tree", "bleached", 0.80, 67),
+            ("bush", "scrub", 0.85, 83),
+        ]),
+        "tropical_jungle" | "jungle" | "tropical" => Ok(vec![
+            ("palm", "hero", 1.15, 13),
+            ("palm", "leaning", 0.88, 27),
+            ("bamboo", "tall", 1.10, 43),
+            ("tropical_fern", "understory", 1.0, 57),
+            ("bush", "foliage", 1.15, 77),
+        ]),
+        "winter_alpine" | "winter" | "alpine" => Ok(vec![
+            ("alpine_pine", "hero", 1.15, 21),
+            ("spruce", "snowy", 0.95, 39),
+            ("birch", "winter", 0.90, 55),
+            ("dead_tree", "frost_snag", 0.85, 75),
+            ("stump", "snow_stump", 1.0, 93),
+        ]),
+        _ => Err(format!("Unknown biome '{biome}'. Available: {:?}", BIOME_NAMES)),
     }
 }
 
@@ -530,5 +661,228 @@ pub fn preset_branch_only() -> TreeProject {
     p.branches[0].position_min = 15.0;
     p.branches[0].position_max = 95.0;
     p.leaves[0].count = 80;
+    p
+}
+
+pub fn preset_sakura() -> TreeProject {
+    let mut p = preset_oak();
+    p.name = "Sakura".into();
+    p.general.global_tree_scale = 580.0;
+    p.general.seed = 42;
+    let bark = proc_tex_set("proc://bark/sakura_lenticel");
+    p.trunks[0].bark_color = [0.34, 0.23, 0.21];
+    p.trunks[0].bend_min = -16.0;
+    p.trunks[0].bend_max = 22.0;
+    p.trunks[0].split_count = 3;
+    p.trunks[0].split_angle = 36.0;
+    p.trunks[0].texture = bark.clone();
+    p.branches[0].count = 16;
+    p.branches[0].pitch = 56.0;
+    p.branches[0].gravity = 16.0;
+    p.branches[0].bark_color = [0.34, 0.23, 0.21];
+    p.branches[0].texture = bark;
+    p.leaves[0].count = 320;
+    p.leaves[0].length = 46.0;
+    p.leaves[0].width = 44.0;
+    p.leaves[0].color_tint = [1.0, 0.88, 0.92];
+    p.leaves[0].color_set_name = String::new();
+    p.leaves[0].texture = proc_tex_set("proc://leaf/sakura_blossom");
+    p.macro_env.leaf_normal_transfer = 0.65;
+    p.macro_env.collar_weld = 0.60;
+    p
+}
+
+pub fn preset_autumn_maple() -> TreeProject {
+    let mut p = preset_maple();
+    p.name = "Autumn Maple".into();
+    p.general.seed = 19;
+    let bark = proc_tex_set("proc://bark/beech_smooth");
+    p.trunks[0].texture = bark.clone();
+    p.branches[0].texture = bark;
+    p.leaves[0].count = 290;
+    p.leaves[0].color_tint = [0.96, 0.56, 0.22];
+    p.leaves[0].color_set_name = "Autumn".into();
+    p.leaves[0].texture = proc_tex_set("proc://leaf/maple_autumn");
+    p.macro_env.leaf_normal_transfer = 0.55;
+    p
+}
+
+pub fn preset_bonsai() -> TreeProject {
+    let mut p = TreeProject::default();
+    p.name = "Bonsai".into();
+    p.general.global_tree_scale = 115.0;
+    p.general.seed = 88;
+    let bark = proc_tex_set("proc://bark/mossy_ancient");
+    p.trunks[0].radius = 52.0;
+    p.trunks[0].length = 72.0;
+    p.trunks[0].crinkliness = 22.0;
+    p.trunks[0].bend_min = -32.0;
+    p.trunks[0].bend_max = 38.0;
+    p.trunks[0].base_flare = 65.0;
+    p.trunks[0].flare_radius = 95.0;
+    p.trunks[0].bark_color = [0.36, 0.31, 0.25];
+    p.trunks[0].texture = bark.clone();
+    p.branches[0].count = 6;
+    p.branches[0].position_min = 48.0;
+    p.branches[0].position_max = 94.0;
+    p.branches[0].pitch = 78.0;
+    p.branches[0].length = 64.0;
+    p.branches[0].branchlet_count = 5;
+    p.branches[0].texture = bark;
+    p.space_colonization.enabled = true;
+    p.space_colonization.envelope = CrownEnvelope::BonsaiCloud;
+    p.space_colonization.attractor_count = 160;
+    p.space_colonization.envelope_radius = 0.72;
+    p.space_colonization.envelope_height = 0.45;
+    p.space_colonization.envelope_offset_y = 0.72;
+    p.space_colonization.influence_dist = 0.55;
+    p.space_colonization.kill_dist = 0.09;
+    p.space_colonization.step_len = 0.06;
+    p.leaves[0].count = 240;
+    p.leaves[0].length = 26.0;
+    p.leaves[0].width = 24.0;
+    p.leaves[0].color_tint = [0.28, 0.50, 0.22];
+    p.leaves[0].texture = proc_tex_set("proc://leaf/spruce_needles");
+    p.macro_env.leaf_normal_transfer = 0.70;
+    p
+}
+
+pub fn preset_cypress() -> TreeProject {
+    let mut p = preset_spruce();
+    p.name = "Cypress".into();
+    p.general.global_tree_scale = 850.0;
+    p.trunks[0].radius = 18.0;
+    p.branches[0].count = 46;
+    p.branches[0].length = 18.0;
+    p.branches[0].pitch = 26.0;
+    p.branches[0].gravity = -8.0;
+    p.branches[0].seek_sun = 32.0;
+    p.leaves[0].count = 340;
+    p.leaves[0].length = 28.0;
+    p.leaves[0].width = 22.0;
+    p.leaves[0].color_tint = [0.18, 0.34, 0.20];
+    p
+}
+
+pub fn preset_redwood() -> TreeProject {
+    let mut p = preset_pine();
+    p.name = "Redwood".into();
+    p.general.global_tree_scale = 1800.0;
+    let bark = proc_tex_set("proc://bark/pine_scaly");
+    p.trunks[0].radius = 38.0;
+    p.trunks[0].base_flare = 52.0;
+    p.trunks[0].flare_radius = 85.0;
+    p.trunks[0].bark_color = [0.46, 0.22, 0.14];
+    p.trunks[0].texture = bark.clone();
+    p.branches[0].position_min = 48.0;
+    p.branches[0].position_max = 98.0;
+    p.branches[0].count = 32;
+    p.branches[0].length = 28.0;
+    p.branches[0].texture = bark;
+    p.leaves[0].count = 300;
+    p.leaves[0].color_tint = [0.18, 0.35, 0.17];
+    p
+}
+
+pub fn preset_acacia() -> TreeProject {
+    let mut p = preset_oak();
+    p.name = "Acacia".into();
+    p.general.global_tree_scale = 680.0;
+    p.trunks[0].radius = 24.0;
+    p.trunks[0].split_count = 3;
+    p.trunks[0].split_min = 42.0;
+    p.trunks[0].split_max = 68.0;
+    p.trunks[0].split_angle = 38.0;
+    p.branches[0].count = 16;
+    p.branches[0].position_min = 68.0;
+    p.branches[0].position_max = 98.0;
+    p.branches[0].length = 68.0;
+    p.branches[0].pitch = 68.0;
+    p.branches[0].gravity = -4.0;
+    p.branches[0].seek_sun = 14.0;
+    p.leaves[0].count = 260;
+    p.leaves[0].length = 42.0;
+    p.leaves[0].width = 52.0;
+    p.leaves[0].color_tint = [0.44, 0.56, 0.24];
+    p.macro_env.leaf_normal_transfer = 0.60;
+    p
+}
+
+pub fn preset_baobab() -> TreeProject {
+    let mut p = preset_oak();
+    p.name = "Baobab".into();
+    p.general.global_tree_scale = 920.0;
+    let bark = proc_tex_set("proc://bark/beech_smooth");
+    p.trunks[0].radius = 74.0;
+    p.trunks[0].length = 78.0;
+    p.trunks[0].bellow = 14.0;
+    p.trunks[0].radius_curve = Curve::linear(1.0, 0.62);
+    p.trunks[0].bark_color = [0.48, 0.44, 0.40];
+    p.trunks[0].texture = bark.clone();
+    p.branches[0].count = 12;
+    p.branches[0].position_min = 82.0;
+    p.branches[0].position_max = 99.0;
+    p.branches[0].length = 46.0;
+    p.branches[0].radius = 38.0;
+    p.branches[0].pitch = 52.0;
+    p.branches[0].texture = bark;
+    p.leaves[0].count = 160;
+    p.leaves[0].color_tint = [0.36, 0.52, 0.22];
+    p
+}
+
+pub fn preset_apple_blossom() -> TreeProject {
+    let mut p = preset_sakura();
+    p.name = "Apple Blossom".into();
+    p.general.global_tree_scale = 420.0;
+    p.leaves[0].color_tint = [0.98, 0.94, 0.96];
+    let mut fruits = MeshGenerator::default();
+    fruits.name = "1) Apples".into();
+    fruits.count = 28;
+    fruits.scale = 16.0;
+    fruits.tint_color = [0.84, 0.18, 0.16];
+    p.meshes = vec![fruits];
+    p
+}
+
+pub fn preset_dead_tree() -> TreeProject {
+    let mut p = preset_oak();
+    p.name = "Dead Tree".into();
+    p.general.global_tree_scale = 640.0;
+    let bark = proc_tex_set("proc://bark/mossy_ancient");
+    p.trunks[0].crinkliness = 18.0;
+    p.trunks[0].bark_color = [0.46, 0.43, 0.39];
+    p.trunks[0].texture = bark.clone();
+    p.branches[0].crinkliness = 20.0;
+    p.branches[0].bark_color = [0.46, 0.43, 0.39];
+    p.branches[0].texture = bark;
+    p.leaves[0].count = 0;
+    p.macro_env.age = 0.85;
+    p
+}
+
+pub fn preset_alpine_pine() -> TreeProject {
+    let mut p = preset_spruce();
+    p.name = "Alpine Pine".into();
+    p.general.global_tree_scale = 760.0;
+    p.macro_env.snow_amount = 0.78;
+    p.macro_env.season = 0.35;
+    p
+}
+
+pub fn preset_tropical_fern() -> TreeProject {
+    let mut p = TreeProject::default();
+    p.name = "Tropical Fern".into();
+    p.general.global_tree_scale = 140.0;
+    p.trunks[0].length = 12.0;
+    p.trunks[0].radius = 18.0;
+    p.branches[0].count = 0;
+    p.leaves[0] = LeafGenerator::preset_frond(0);
+    p.leaves[0].count = 14;
+    p.leaves[0].length = 88.0;
+    p.leaves[0].width = 36.0;
+    p.leaves[0].bend = 42.0;
+    p.leaves[0].color_tint = [0.24, 0.56, 0.22];
+    p.leaves[0].texture = proc_tex_set("proc://leaf/fern_blade");
     p
 }

@@ -89,6 +89,7 @@ pub fn section_micro_header(ui: &mut Ui, text: &str, t: ResolvedTheme) {
 #[derive(Clone, Copy)]
 pub enum SidebarIcon {
     Studio,
+    Breed,
     Samples,
     Presets,
 }
@@ -102,6 +103,15 @@ fn draw_sidebar_vector_icon(p: &egui::Painter, icon: SidebarIcon, c: Pos2, col: 
             p.line_segment([Pos2::new(c.x, c.y - 6.5), Pos2::new(c.x + 5.2, c.y + 2.5)], st);
             p.line_segment([Pos2::new(c.x - 5.2, c.y + 2.5), Pos2::new(c.x + 5.2, c.y + 2.5)], st);
             p.line_segment([Pos2::new(c.x, c.y + 2.5), Pos2::new(c.x, c.y + 6.5)], st);
+        }
+        SidebarIcon::Breed => {
+            // Crisp 3x3 evolutionary matrix dots
+            for dy in [-4.0f32, 0.0, 4.0] {
+                for dx in [-4.0f32, 0.0, 4.0] {
+                    let r = if dx == 0.0 && dy == 0.0 { 1.9 } else { 1.3 };
+                    p.circle_filled(Pos2::new(c.x + dx, c.y + dy), r, col);
+                }
+            }
         }
         SidebarIcon::Samples => {
             // Crisp 2x2 rounded micro-grid
@@ -121,7 +131,7 @@ fn draw_sidebar_vector_icon(p: &egui::Painter, icon: SidebarIcon, c: Pos2, col: 
     }
 }
 
-/// Quota Watch floating sidebar navigation pill with crisp vector icon & left vertical `accent` bar.
+/// Quota Watch floating sidebar navigation pill with crisp vector icon (strictly no side indicator bars).
 pub fn glass_sidebar_item(
     ui: &mut Ui,
     glass: &mut GlassQueue,
@@ -470,22 +480,41 @@ pub fn glass_rainbow_hue_slider(ui: &mut Ui, deg: &mut i16, t: ResolvedTheme) ->
     changed
 }
 
-/// Interactive rounded Liquid Glass 2D Curvature Editor widget.
+/// Interactive rounded Liquid Glass 2D Curvature Editor widget with 1-click shape presets.
 pub fn glass_curve_editor(ui: &mut Ui, id_salt: &str, title: &str, curve: &mut Curve, t: ResolvedTheme) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).size(12.5).color(t.muted));
+        ui.label(egui::RichText::new(title).size(12.2).color(t.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if glass_pill_button(ui, None, if curve.inverted { "Inverted" } else { "Invert" }, curve.inverted, t, 58.0, 22.0).clicked() {
+            if glass_pill_button(ui, None, if curve.inverted { "Inverted" } else { "Flip" }, curve.inverted, t, 46.0, 20.0).clicked() {
                 curve.invert();
                 changed = true;
             }
-            if glass_pill_button(ui, None, "Reset", false, t, 48.0, 22.0).clicked() {
-                curve.points = vec![[0.0, 1.0], [1.0, 0.25]];
-                curve.inverted = false;
-                changed = true;
-            }
         });
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let pw = ((ui.available_width() - 12.0) / 4.0).max(40.0);
+        if glass_pill_button(ui, None, "Linear", false, t, pw, 20.0).clicked() {
+            curve.points = vec![[0.0, 1.0], [1.0, 0.25]];
+            curve.inverted = false;
+            changed = true;
+        }
+        if glass_pill_button(ui, None, "Cone", false, t, pw, 20.0).clicked() {
+            curve.points = vec![[0.0, 1.0], [0.55, 0.52], [1.0, 0.08]];
+            curve.inverted = false;
+            changed = true;
+        }
+        if glass_pill_button(ui, None, "Bell", false, t, pw, 20.0).clicked() {
+            curve.points = vec![[0.0, 0.15], [0.35, 0.95], [0.70, 0.85], [1.0, 0.15]];
+            curve.inverted = false;
+            changed = true;
+        }
+        if glass_pill_button(ui, None, "S-Curve", false, t, pw, 20.0).clicked() {
+            curve.points = vec![[0.0, 0.15], [0.32, 0.25], [0.68, 0.85], [1.0, 0.95]];
+            curve.inverted = false;
+            changed = true;
+        }
     });
 
     let width = ui.available_width();

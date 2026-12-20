@@ -65,7 +65,7 @@ def main() -> int:
 
         tools_res, rtt = cli.call("tools/list")
         tools = tools_res["result"]["tools"]
-        assert len(tools) == 31, f"Expected 31 MCP tools, got {len(tools)}"
+        assert len(tools) == 40, f"Expected 40 MCP tools, got {len(tools)}"
         timings.append({"op": "tools/list", "tools": len(tools), "rtt_us": round(rtt, 1)})
 
         # Exercise every core workflow tool & record server_us + full stdio RTT
@@ -100,6 +100,15 @@ def main() -> int:
             ("tree_generate_lods", {"output_dir": str(TMP_DIR / "lods"), "format": "obj", "levels": 2}),
             ("tree_generate_imposter", {"output_dir": str(TMP_DIR / "imp"), "format": "obj", "size": 128}),
             ("tree_render_to_texture", {"output_path": str(TMP_DIR / "rtt.png"), "size": 256, "camera": "front", "return_image": True}),
+            ("tree_set_macro_env", {"age": 0.65, "season": 0.68, "snow_amount": 0.25, "leaf_normal_transfer": 0.6, "collar_weld": 0.6, "space_colonization": True, "crown_envelope": "sphere"}),
+            ("tree_budget_report", {"target": "pc_vrchat"}),
+            ("tree_breed_mutations", {"count": 9, "strength": 0.25}),
+            ("tree_fit_silhouette", {"target_height_m": 5.0, "species_hint": "spruce", "canopy_aspect": 0.5, "eval_budget": 48}),
+            ("tree_export_lod_group", {"output_path": str(TMP_DIR / "lodgroup.fbx"), "format": "fbx", "levels": 2, "include_imposter": True}),
+            ("tree_pack_atlas", {"output_dir": str(TMP_DIR / "atlas"), "atlas_size": 512, "lightmap_uv2": True}),
+            ("tree_bake_octahedral_imposter", {"output_dir": str(TMP_DIR / "oct"), "grid_size": 4, "tile_px": 32}),
+            ("tree_generate_biome", {"biome": "japanese_garden", "output_dir": str(TMP_DIR / "biome"), "format": "glb", "pack_atlas": False}),
+            ("tree_load_preset", {"preset": "spruce_2m_4br"}),
         ]
 
         for name, args in checks:

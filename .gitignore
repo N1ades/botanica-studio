@@ -1,4 +1,5 @@
 /target/
+/crates/tree-wasm/target/
 /exports/
 /sample_cache/
 *.pdb

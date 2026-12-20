@@ -1,13 +1,17 @@
 //! `tree-core`: Clean-room, sub-millisecond Rust procedural 3D tree generator + Tree It sample library engine.
 
 pub mod ao;
+pub mod atlas;
 pub mod curve;
 pub mod export;
+pub mod fit;
 pub mod imposter;
+pub mod live_sync;
 pub mod lod;
 pub mod mesh;
 pub mod params;
 pub mod presets;
+pub mod proc_tex;
 pub mod render;
 pub mod rng;
 pub mod sample_cache;
@@ -583,6 +587,117 @@ impl TreeSession {
     pub fn export_to(&mut self, path: &Path, fmt: Option<&str>) -> Result<ExportReport, String> {
         self.ensure_mesh();
         export::export_mesh(&self.mesh, &self.project.export, path, fmt)
+    }
+
+    pub fn export_lod_group_to(&mut self, path: &Path, fmt: Option<&str>, include_imposter: bool) -> Result<ExportReport, String> {
+        self.ensure_mesh();
+        let mut lods = if self.exact_sample_path.is_some() {
+            lod::generate_lods_from_mesh(&self.mesh, self.project.lod.levels as usize)
+        } else {
+            lod::generate_lods(&self.project)
+        };
+        if include_imposter {
+            let imp = imposter::build_imposter_mesh(&self.mesh, &self.project.imposter, None);
+            lods.push((format!("LOD{}_Imposter", lods.len()), imp));
+        }
+        export::export_lod_group(&lods, &self.project.export, path, fmt)
+    }
+
+    pub fn budget_report(&mut self, target: Option<BudgetTarget>) -> atlas::BudgetReport {
+        self.ensure_mesh();
+        atlas::analyze_budget(&self.mesh, target.unwrap_or(self.project.budget_target))
+    }
+
+    pub fn generate_lightmap_uv2(&mut self) -> usize {
+        self.ensure_mesh();
+        atlas::generate_lightmap_uv2(&mut self.mesh)
+    }
+
+    pub fn pack_single_atlas(&mut self, atlas_size: u32, out_dir: &Path, stem: Option<&str>) -> Result<atlas::AtlasPackReport, String> {
+        self.ensure_mesh();
+        let s = stem.unwrap_or(&self.project.name).replace([' ', '/', '\\', ':', '(', ')'], "_");
+        atlas::pack_single_atlas(&mut self.mesh, atlas_size, out_dir, &s)
+    }
+
+    pub fn bake_octahedral_imposter(&mut self, grid_size: u32, tile_px: u32, out_dir: &Path) -> Result<imposter::OctahedralImposterReport, String> {
+        self.ensure_mesh();
+        let stem = self.project.name.replace([' ', '/', '\\', ':', '(', ')'], "_");
+        imposter::bake_octahedral_imposter(&self.mesh, &self.project.lighting, grid_size, tile_px, out_dir, &stem)
+    }
+
+    pub fn fit_to_silhouette_image(
+        &mut self,
+        image_path: &Path,
+        target_height_m: f32,
+        species_hint: Option<&str>,
+        eval_budget: usize,
+    ) -> Result<fit::FitReport, String> {
+        let mask = fit::load_target_silhouette_from_image(image_path, 48)?;
+        let (proj, rep) = fit::fit_tree_to_mask(&mask, 48, target_height_m, species_hint, eval_budget);
+        self.push_undo();
+        self.project = proj;
+        self.mark_dirty();
+        self.ensure_mesh();
+        Ok(rep)
+    }
+
+    pub fn fit_to_descriptor(&mut self, desc: &fit::SilhouetteDescriptor, eval_budget: usize) -> fit::FitReport {
+        let mask = fit::synthesize_descriptor_mask(desc, 48);
+        let (proj, rep) = fit::fit_tree_to_mask(&mask, 48, desc.target_height_m, desc.species_hint.as_deref(), eval_budget);
+        self.push_undo();
+        self.project = proj;
+        self.mark_dirty();
+        self.ensure_mesh();
+        rep
+    }
+
+    pub fn generate_biome_pack(
+        biome: &str,
+        out_dir: &Path,
+        format: &str,
+        pack_atlas: bool,
+    ) -> Result<serde_json::Value, String> {
+        let recipes = presets::biome_species_recipes(biome)?;
+        std::fs::create_dir_all(out_dir).map_err(|e| format!("Failed creating biome dir: {e}"))?;
+        let mut entries = Vec::new();
+        for (idx, (preset_name, role, scale_mult, seed_off)) in recipes.into_iter().enumerate() {
+            let mut proj = presets::build_preset(preset_name)?;
+            proj.general.global_tree_scale *= scale_mult;
+            proj.general.seed = proj.general.seed.wrapping_add(seed_off);
+            if biome.contains("winter") {
+                proj.macro_env.snow_amount = 0.72;
+                if preset_name == "birch" {
+                    proj.macro_env.season = 0.92;
+                }
+            }
+            let mut mesh = generate_tree_mesh(&proj);
+            let stem = format!("{}_{}_{}", idx + 1, preset_name, role);
+            if pack_atlas {
+                let _ = atlas::pack_single_atlas(&mut mesh, 1024, out_dir, &stem);
+            }
+            let mut cfg = ExportSettings::default();
+            cfg.generate_lightmap_uv2 = true;
+            let file_p = out_dir.join(format!("{stem}.{format}"));
+            let rep = export::export_mesh(&mesh, &cfg, &file_p, Some(format))?;
+            entries.push(json!({
+                "name": stem,
+                "species": preset_name,
+                "role": role,
+                "file": rep.primary_file,
+                "triangles": rep.triangles,
+                "height_m": rep.height_m,
+            }));
+        }
+        let manifest = json!({
+            "biome": biome,
+            "format": format,
+            "pack_atlas": pack_atlas,
+            "count": entries.len(),
+            "assets": entries,
+        });
+        let manifest_p = out_dir.join("biome_manifest.json");
+        let _ = std::fs::write(&manifest_p, serde_json::to_string_pretty(&manifest).unwrap_or_default());
+        Ok(manifest)
     }
 
     pub fn render_to_file(&mut self, output_path: &Path, opts: &RenderOptions) -> Result<serde_json::Value, String> {

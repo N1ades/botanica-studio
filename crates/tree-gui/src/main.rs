@@ -1,10 +1,15 @@
-//! `nyades-tree-gui`: Native Rust 3D Tree Studio in the Quota Watch / Apple Liquid Glass 2026 design system.
-//! Real-time OpenGL 3.3 GPU Liquid Glass refraction, 5-level Jorge Jimenez Gaussian mipmap blur,
-//! Cauchy RGB prism dispersion, continuous squircles & floating capsules, live-refraction Appearance Studio,
-//! full 5-tab Tree It generator workflow, and <1 ms exact 1-to-1 Tree It sample display.
+//! `nyades-tree-gui` v0.5: Native Rust 3D Tree Studio in the Quota Watch / Apple Liquid Glass 2026 design system.
+//! Features:
+//!   - Real-time OpenGL 3.3 PBR + Normal Mapping + Leaf SSS + 1536px PCF Shadow Map + Ground Shadow Catcher
+//!   - Apple Liquid Glass optical compositor (5-level Jorge Jimenez Gaussian pyramid + Cauchy RGB prism dispersion)
+//!   - Direct 3D Sculpting (Pick / Freehand Draw / Prune / Bend), A/B Split-Screen Curtain, 1.75m Human Scale & 3x3 Grove
+//!   - Live MCP <-> GUI Hot-Sync (:47821), Breed 3x3 Evolutionary Gallery, Inverse Silhouette Fitting
+//!   - Binary FBX 7.4, Embedded-Texture GLB, Single-File LODGroup, Octahedral 8x8 Impostor, Lightmap UV2, 1-Draw-Call Atlas
+//!   - Direct 1-click Blender (:9876) & Unity MCP (:8080) bridges, native OS `rfd` dialogs, Drag & Drop, and full hotkeys
 
 mod glass_gl;
 mod theme;
+mod thumbnails;
 mod widgets;
 
 use std::path::PathBuf;
@@ -13,12 +18,16 @@ use std::time::Instant;
 
 use eframe::egui;
 use egui::{Align2, Color32, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use tree_core::atlas::analyze_budget;
 use tree_core::export::save_project_json;
+use tree_core::fit::breed_mutations;
 use tree_core::imposter::build_imposter_mesh;
+use tree_core::live_sync::LiveSyncServer;
 use tree_core::lod::generate_lods;
-use tree_core::mesh::TreeMesh;
+use tree_core::mesh::{pick_mesh_ray, PartKind, TreeMesh};
 use tree_core::params::*;
-use tree_core::presets::{self, PRESET_NAMES};
+use tree_core::presets::{self, BIOME_NAMES, PRESET_NAMES};
+use tree_core::proc_tex::{PROC_BARK_URIS, PROC_LEAF_URIS};
 use tree_core::render::{CameraPreset, RenderOptions};
 use tree_core::TreeSession;
 
@@ -30,14 +39,16 @@ use crate::theme::{
     apply_egui_theme, apply_win32_dwm_chrome, format_hex, install_liquid_glass_fonts, resolve_theme, u32_to_f32,
     AppThemeSettings, ResolvedTheme, ThemePreset,
 };
+use crate::thumbnails::ThumbnailBank;
 use crate::widgets::{
-    glass_curve_editor, glass_pill_button, glass_primary_button, glass_sidebar_item, glass_slider,
+    glass_curve_editor, glass_pill_button, glass_primary_button, glass_sidebar_item, glass_slider, glass_toggle,
     render_appearance_studio, section_micro_header, semibold_font, soft_border, soft_fill, GlassQueue, SidebarIcon,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StudioRoute {
     Viewport,
+    Breed,
     Samples,
     Presets,
 }
@@ -49,6 +60,27 @@ enum ActiveModal {
     ExportTools,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SculptTool {
+    Orbit,
+    Pick,
+    Draw,
+    Prune,
+    Bend,
+}
+
+impl SculptTool {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Orbit => "Orbit",
+            Self::Pick => "Pick",
+            Self::Draw => "Draw",
+            Self::Prune => "Prune",
+            Self::Bend => "Bend",
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct LaunchArgs {
     target: Option<String>,
@@ -57,7 +89,11 @@ struct LaunchArgs {
     hue_shift_override: Option<i16>,
     initial_route: Option<StudioRoute>,
     open_appearance: bool,
+    open_export: bool,
     reduce_transparency: bool,
+    show_split: bool,
+    show_human: bool,
+    show_grove: bool,
     camera: Option<CameraPreset>,
 }
 
@@ -99,6 +135,7 @@ fn parse_launch_args() -> LaunchArgs {
             "--view" if i + 1 < args.len() => {
                 i += 1;
                 out.initial_route = match args[i].to_ascii_lowercase().as_str() {
+                    "breed" => Some(StudioRoute::Breed),
                     "samples" => Some(StudioRoute::Samples),
                     "presets" => Some(StudioRoute::Presets),
                     _ => Some(StudioRoute::Viewport),
@@ -109,7 +146,11 @@ fn parse_launch_args() -> LaunchArgs {
                 out.camera = CameraPreset::parse(&args[i]).ok();
             }
             "--appearance" => out.open_appearance = true,
+            "--export-modal" => out.open_export = true,
             "--reduce-transparency" => out.reduce_transparency = true,
+            "--split" => out.show_split = true,
+            "--human" => out.show_human = true,
+            "--grove" => out.show_grove = true,
             other if !other.starts_with("--") => out.target = Some(other.to_string()),
             _ => {}
         }
@@ -123,6 +164,9 @@ struct NyadesTreeLiquidApp {
     mesh_arc: Arc<TreeMesh>,
     mesh_revision: u64,
     gl_renderer: Arc<Mutex<LiquidGlassRenderer>>,
+    thumbs: ThumbnailBank,
+    live_sync: Option<LiveSyncServer>,
+    last_live_updates: u64,
 
     theme_settings: AppThemeSettings,
     theme: ResolvedTheme,
@@ -137,8 +181,22 @@ struct NyadesTreeLiquidApp {
     active_tab: TabKind,
     camera: OrbitCamera,
     show_grid: bool,
+    show_shadows: bool,
+    show_human_scale: bool,
+    show_grove: bool,
+    split_enabled: bool,
+    split_x_frac: f32,
+    split_right_mode: MaterialMode,
     wind_enabled: bool,
     start_time: Instant,
+
+    sculpt_tool: SculptTool,
+    active_draw_stroke: Vec<[f32; 3]>,
+    bending_branch_id: Option<u32>,
+
+    breed_variants: Vec<TreeProject>,
+    breed_strength: f32,
+    breed_gen: u32,
 
     prev_glass_elements: Vec<GlassElement>,
     sample_entries: Vec<serde_json::Value>,
@@ -178,11 +236,15 @@ impl NyadesTreeLiquidApp {
 
         let gl = cc.gl.as_ref().expect("eframe glow backend required");
         let gl_renderer = Arc::new(Mutex::new(LiquidGlassRenderer::new(gl)));
+        let live_sync = LiveSyncServer::start();
 
         let mut session = TreeSession::new();
-        let mut status_notice = String::from("Ready · Liquid Glass 3D Studio");
+        let mut status_notice = String::from("Ready · PBR + Liquid Glass Studio v0.5");
         if let Some(ref target) = launch.target {
-            let opened_sample = if !target.eq_ignore_ascii_case("spruce_2m_4br") && !target.eq_ignore_ascii_case("branch_only") {
+            let opened_sample = if !target.eq_ignore_ascii_case("spruce_2m_4br")
+                && !target.eq_ignore_ascii_case("branch_only")
+                && !presets::PRESET_NAMES.iter().any(|p| p.eq_ignore_ascii_case(target))
+            {
                 session.open_any(target).ok()
             } else {
                 None
@@ -192,6 +254,9 @@ impl NyadesTreeLiquidApp {
                 status_notice = format!("Loaded '{target}' ({mode})");
             } else if session.load_preset(target).is_ok() {
                 status_notice = format!("Loaded preset '{target}'");
+            } else if let Ok(v) = session.open_any(target) {
+                let mode = v.get("mode").and_then(|m| m.as_str()).unwrap_or("loaded");
+                status_notice = format!("Loaded '{target}' ({mode})");
             } else {
                 status_notice = format!("Could not find '{target}' — loaded default spruce");
             }
@@ -211,26 +276,50 @@ impl NyadesTreeLiquidApp {
                 .unwrap_or_default()
         };
 
+        let breed_variants = breed_mutations(&session.project, 9, 0.28, 1);
         let appearance_hex = format_hex(theme_settings.custom_slot_u32(3));
         let mesh_arc = Arc::new(session.mesh.clone());
+        let active_modal = if launch.open_appearance {
+            ActiveModal::Appearance
+        } else if launch.open_export {
+            ActiveModal::ExportTools
+        } else {
+            ActiveModal::None
+        };
+
         Self {
             session,
             mesh_arc,
             mesh_revision: 1,
             gl_renderer,
+            thumbs: ThumbnailBank::new(),
+            live_sync,
+            last_live_updates: 0,
             theme_settings,
             theme,
             dwm_dirty: true,
             persist_theme_on_change,
-            active_modal: if launch.open_appearance { ActiveModal::Appearance } else { ActiveModal::None },
+            active_modal,
             appearance_slot: 3,
             appearance_hex,
             route: launch.initial_route.unwrap_or(StudioRoute::Viewport),
             active_tab: TabKind::Trunk,
             camera,
             show_grid: true,
+            show_shadows: true,
+            show_human_scale: launch.show_human,
+            show_grove: launch.show_grove,
+            split_enabled: launch.show_split,
+            split_x_frac: 0.52,
+            split_right_mode: MaterialMode::Wireframe,
             wind_enabled: false,
             start_time: Instant::now(),
+            sculpt_tool: SculptTool::Orbit,
+            active_draw_stroke: Vec::new(),
+            bending_branch_id: None,
+            breed_variants,
+            breed_strength: 0.28,
+            breed_gen: 1,
             prev_glass_elements: Vec::new(),
             sample_entries,
             sample_filter: String::new(),
@@ -253,6 +342,12 @@ impl NyadesTreeLiquidApp {
         }
     }
 
+    fn regenerate_breed_gallery(&mut self) {
+        self.breed_gen = self.breed_gen.wrapping_add(1);
+        self.breed_variants = breed_mutations(&self.session.project, 9, self.breed_strength, self.breed_gen);
+        self.thumbs.clear_prefix("breed::");
+    }
+
     fn default_export_dir() -> PathBuf {
         if let Ok(d) = std::env::var("NYADES_TREE_EXPORT_DIR") {
             return PathBuf::from(d);
@@ -270,11 +365,22 @@ impl NyadesTreeLiquidApp {
         PathBuf::from("exports")
     }
 
-    fn export_quick(&mut self, ext: &str) {
-        let out_dir = Self::default_export_dir();
-        let _ = std::fs::create_dir_all(&out_dir);
+    fn export_quick(&mut self, ext: &str, use_dialog: bool) {
         let safe = self.session.project.name.replace([' ', '/', '\\', ':', '(', ')'], "_");
-        let path = out_dir.join(format!("{safe}.{ext}"));
+        let path = if use_dialog {
+            match rfd::FileDialog::new()
+                .set_file_name(format!("{safe}.{ext}"))
+                .add_filter(ext.to_ascii_uppercase(), &[ext])
+                .save_file()
+            {
+                Some(p) => p,
+                None => return,
+            }
+        } else {
+            let out_dir = Self::default_export_dir();
+            let _ = std::fs::create_dir_all(&out_dir);
+            out_dir.join(format!("{safe}.{ext}"))
+        };
         match self.session.export_to(&path, Some(ext)) {
             Ok(rep) => {
                 self.status_notice = format!(
@@ -285,6 +391,162 @@ impl NyadesTreeLiquidApp {
                 );
             }
             Err(e) => self.status_notice = format!("Export failed: {e}"),
+        }
+    }
+
+    fn open_file_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("Nyades / Tree It", &["json", "tre", "obj"])
+            .pick_file()
+        {
+            self.handle_dropped_or_picked_file(p);
+        }
+    }
+
+    fn save_project_dialog(&mut self) {
+        let safe = self.session.project.name.replace([' ', '/', '\\', ':', '(', ')'], "_");
+        if let Some(p) = rfd::FileDialog::new()
+            .set_file_name(format!("{safe}.ntree.json"))
+            .add_filter("Nyades Tree Project", &["json"])
+            .save_file()
+        {
+            match save_project_json(&self.session.project, &p) {
+                Ok(saved) => self.status_notice = format!("Saved {}", saved.file_name().unwrap().to_string_lossy()),
+                Err(e) => self.status_notice = format!("Save failed: {e}"),
+            }
+        }
+    }
+
+    fn handle_dropped_or_picked_file(&mut self, path: PathBuf) {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let path_str = path.to_string_lossy().into_owned();
+        match ext.as_str() {
+            "json" | "tre" => match self.session.open_any(&path_str) {
+                Ok(v) => {
+                    let mode = v.get("mode").and_then(|m| m.as_str()).unwrap_or("loaded");
+                    self.last_op_us = self.session.mesh.stats.build_time_us.max(1);
+                    self.mesh_arc = Arc::new(self.session.mesh.clone());
+                    self.mesh_revision = self.mesh_revision.wrapping_add(1).max(1);
+                    self.camera.frame_bbox(self.session.mesh.bbox, CameraPreset::Perspective);
+                    self.route = StudioRoute::Viewport;
+                    self.status_notice = format!("Opened {} ({mode})", self.session.project.name);
+                }
+                Err(e) => self.status_notice = format!("Open failed: {e}"),
+            },
+            "obj" => {
+                if self.session.project.meshes.is_empty() {
+                    self.session.add_generator(GeneratorAddKind::Mesh);
+                }
+                let idx = self.session.project.selected_mesh.min(self.session.project.meshes.len() - 1);
+                let mg = &mut self.session.project.meshes[idx];
+                mg.primitive = PrimitiveType::CustomObj;
+                mg.custom_mesh_path = Some(path_str);
+                if mg.count == 0 {
+                    mg.count = 16;
+                }
+                self.active_tab = TabKind::Mesh;
+                self.session.mark_dirty();
+                self.sync_after_edit(false);
+                self.status_notice = format!("Attached custom OBJ {}", path.file_name().unwrap().to_string_lossy());
+            }
+            "png" | "jpg" | "jpeg" | "bmp" | "tga" => {
+                let target_tab = if self.active_tab == TabKind::Leaf { TabKind::Leaf } else { TabKind::Trunk };
+                if self.session.set_texture(target_tab, None, "diffuse", Some(path_str)).is_ok() {
+                    self.sync_after_edit(false);
+                    self.status_notice = format!("Applied texture to {:?}", target_tab);
+                }
+            }
+            _ => self.status_notice = format!("Unsupported dropped file '.{ext}'"),
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::Escape) {
+                if self.active_modal != ActiveModal::None {
+                    self.active_modal = ActiveModal::None;
+                } else if self.sculpt_tool != SculptTool::Orbit {
+                    self.sculpt_tool = SculptTool::Orbit;
+                } else if self.route != StudioRoute::Viewport {
+                    self.route = StudioRoute::Viewport;
+                }
+            }
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::Z) && self.session.undo() {
+                self.sync_after_edit(false);
+                self.status_notice = "Undo".into();
+            }
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::Y) && self.session.redo() {
+                self.sync_after_edit(false);
+                self.status_notice = "Redo".into();
+            }
+            if !i.modifiers.ctrl && !i.modifiers.alt {
+                if i.key_pressed(egui::Key::F) {
+                    self.camera.frame_bbox(self.session.mesh.bbox, self.session.camera);
+                }
+                if i.key_pressed(egui::Key::Space) {
+                    self.wind_enabled = !self.wind_enabled;
+                }
+                if i.key_pressed(egui::Key::R) {
+                    let s = self.session.randomize_seed();
+                    self.sync_after_edit(false);
+                    self.status_notice = format!("Randomized seed -> {s}");
+                }
+                if i.key_pressed(egui::Key::G) {
+                    self.show_grid = !self.show_grid;
+                }
+                if i.key_pressed(egui::Key::W) {
+                    self.session.project.general.material_mode = if self.session.project.general.material_mode == MaterialMode::Wireframe {
+                        MaterialMode::Textured
+                    } else {
+                        MaterialMode::Wireframe
+                    };
+                }
+                if i.key_pressed(egui::Key::H) {
+                    self.show_human_scale = !self.show_human_scale;
+                }
+                if i.key_pressed(egui::Key::B) {
+                    self.show_grove = !self.show_grove;
+                }
+                if i.key_pressed(egui::Key::S) {
+                    self.split_enabled = !self.split_enabled;
+                }
+                if i.key_pressed(egui::Key::Num1) {
+                    self.session.camera = CameraPreset::Perspective;
+                    self.camera.frame_bbox(self.session.mesh.bbox, CameraPreset::Perspective);
+                }
+                if i.key_pressed(egui::Key::Num2) {
+                    self.session.camera = CameraPreset::Front;
+                    self.camera.frame_bbox(self.session.mesh.bbox, CameraPreset::Front);
+                }
+                if i.key_pressed(egui::Key::Num3) {
+                    self.session.camera = CameraPreset::Side;
+                    self.camera.frame_bbox(self.session.mesh.bbox, CameraPreset::Side);
+                }
+                if i.key_pressed(egui::Key::Num4) {
+                    self.session.camera = CameraPreset::Top;
+                    self.camera.frame_bbox(self.session.mesh.bbox, CameraPreset::Top);
+                }
+            }
+        });
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::O)) {
+            self.open_file_dialog();
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S)) {
+            self.save_project_dialog();
+        }
+        // Handle OS Drag & Drop files onto the studio window
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|df| df.path.clone())
+                .collect()
+        });
+        for p in dropped {
+            self.handle_dropped_or_picked_file(p);
         }
     }
 
@@ -319,7 +581,7 @@ impl NyadesTreeLiquidApp {
                     ui.label(egui::RichText::new("Nyades Tree").font(semibold_font(15.5)).color(t.fg));
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 section_micro_header(ui, "Studio", t);
 
                 let cached_cnt = self
@@ -330,6 +592,9 @@ impl NyadesTreeLiquidApp {
 
                 if glass_sidebar_item(ui, glass, SidebarIcon::Studio, "Tree Studio", self.route == StudioRoute::Viewport, None, t).clicked() {
                     self.route = StudioRoute::Viewport;
+                }
+                if glass_sidebar_item(ui, glass, SidebarIcon::Breed, "Breed 3×3", self.route == StudioRoute::Breed, None, t).clicked() {
+                    self.route = StudioRoute::Breed;
                 }
                 let smp_lbl = format!("Samples ({})", self.sample_entries.len());
                 if glass_sidebar_item(
@@ -345,14 +610,15 @@ impl NyadesTreeLiquidApp {
                 {
                     self.route = StudioRoute::Samples;
                 }
-                if glass_sidebar_item(ui, glass, SidebarIcon::Presets, "Presets (13)", self.route == StudioRoute::Presets, None, t).clicked() {
+                let pre_lbl = format!("Presets ({})", PRESET_NAMES.len());
+                if glass_sidebar_item(ui, glass, SidebarIcon::Presets, &pre_lbl, self.route == StudioRoute::Presets, None, t).clicked() {
                     self.route = StudioRoute::Presets;
                 }
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 section_micro_header(ui, "Add generator", t);
                 let col_w = (inner.width() - 6.0) * 0.5;
-                egui::Grid::new("qw_gen_add_grid").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+                egui::Grid::new("qw_gen_add_grid").num_columns(2).spacing([6.0, 5.0]).show(ui, |ui| {
                     let gens = [
                         ("+Trunk", GeneratorAddKind::Trunk),
                         ("+Branch", GeneratorAddKind::Branch),
@@ -365,7 +631,7 @@ impl NyadesTreeLiquidApp {
                         ("+Mesh", GeneratorAddKind::Mesh),
                     ];
                     for (i, (lbl, kind)) in gens.iter().enumerate() {
-                        if glass_pill_button(ui, None, lbl, false, t, col_w, 28.0).clicked() {
+                        if glass_pill_button(ui, None, lbl, false, t, col_w, 26.0).clicked() {
                             let (tab, _, nm) = self.session.add_generator(*kind);
                             self.active_tab = tab;
                             self.route = StudioRoute::Viewport;
@@ -376,46 +642,47 @@ impl NyadesTreeLiquidApp {
                             ui.end_row();
                         }
                     }
-                    // Fill 10th slot with New Tree
-                    if glass_pill_button(ui, None, "New Tree", false, t, col_w, 28.0).clicked() {
-                        self.session.new_project("tree");
-                        self.route = StudioRoute::Viewport;
-                        self.sync_after_edit(true);
-                        self.status_notice = "Created new procedural tree".into();
+                    if glass_pill_button(ui, None, "Open...", false, t, col_w, 26.0).clicked() {
+                        self.open_file_dialog();
                     }
                     ui.end_row();
                 });
 
-                ui.add_space(6.0);
+                ui.add_space(5.0);
                 section_micro_header(ui, "Active generator", t);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let tw = (inner.width() - 10.0) / 3.0;
-                    if glass_pill_button(ui, None, "Dup", false, t, tw, 26.0).clicked()
+                    if glass_pill_button(ui, None, "Dup", false, t, tw, 25.0).clicked()
                         && self.session.generator_action(self.active_tab, "duplicate", None, None).is_ok()
                     {
                         self.sync_after_edit(false);
                     }
                     let solo = self.session.project.show_only_generator.is_some();
-                    if glass_pill_button(ui, None, "Solo", solo, t, tw, 26.0).clicked()
+                    if glass_pill_button(ui, None, "Solo", solo, t, tw, 25.0).clicked()
                         && self.session.generator_action(self.active_tab, "show_only", None, None).is_ok()
                     {
                         self.sync_after_edit(false);
                     }
-                    if glass_pill_button(ui, None, "Del", false, t, tw, 26.0).clicked()
+                    if glass_pill_button(ui, None, "Del", false, t, tw, 25.0).clicked()
                         && self.session.generator_action(self.active_tab, "delete", None, None).is_ok()
                     {
                         self.sync_after_edit(false);
                     }
                 });
 
-                // Bottom pinned Quota Watch status block
+                // Bottom pinned Quota Watch status block + Live MCP Sync indicator
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Liquid Glass").size(11.5).color(t.muted));
+                        let sync_txt = if let Some(ref srv) = self.live_sync {
+                            format!("MCP Sync :{}", srv.port)
+                        } else {
+                            "Liquid Glass".into()
+                        };
+                        ui.label(egui::RichText::new(sync_txt).size(11.2).color(t.muted));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new("v0.2.0").font(FontId::monospace(11.2)).color(t.muted));
+                            ui.label(egui::RichText::new("v0.5.0").font(FontId::monospace(11.0)).color(t.muted));
                         });
                     });
                     let is_exact = self.session.exact_sample_path.is_some();
@@ -423,17 +690,17 @@ impl NyadesTreeLiquidApp {
                         egui::RichText::new(if is_exact {
                             format!("Exact 1:1 · {cached_cnt}/{} cached", self.sample_entries.len())
                         } else {
-                            format!("Procedural · {} us build", self.last_op_us)
+                            format!("PBR + SSS · {} us build", self.last_op_us)
                         })
-                        .size(11.8)
+                        .size(11.5)
                         .color(t.muted),
                     );
                     ui.horizontal(|ui| {
                         let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(dr.center(), 3.8, if is_exact { t.ok } else { t.accent });
+                        ui.painter().circle_filled(dr.center(), 3.8, if is_exact || self.live_sync.is_some() { t.ok } else { t.accent });
                         ui.label(
                             egui::RichText::new(if is_exact { "Tree It 1:1 Cache" } else { "Native Rust Engine" })
-                                .font(semibold_font(12.5))
+                                .font(semibold_font(12.3))
                                 .color(t.fg),
                         );
                     });
@@ -450,7 +717,6 @@ impl NyadesTreeLiquidApp {
                 ui.set_min_size(header_rect.size());
                 ui.set_max_size(header_rect.size());
 
-                // Native window drag handle across empty header space
                 let drag_rect = Rect::from_min_max(header_rect.min, Pos2::new(header_rect.right() - 108.0, header_rect.bottom()));
                 let drag_resp = ui.interact(drag_rect, Id::new("qw_header_drag"), Sense::click_and_drag());
                 if drag_resp.drag_started_by(egui::PointerButton::Primary) {
@@ -464,15 +730,16 @@ impl NyadesTreeLiquidApp {
                 ui.horizontal_centered(|ui| {
                     let title = match self.route {
                         StudioRoute::Viewport => "Tree studio",
+                        StudioRoute::Breed => "Breed mutations",
                         StudioRoute::Samples => "Samples library",
-                        StudioRoute::Presets => "Species presets",
+                        StudioRoute::Presets => "Species & biomes",
                     };
                     ui.label(egui::RichText::new(title).font(semibold_font(22.0)).color(t.fg));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
 
-                        // Minimalist floating caption buttons (Close, Maximize, Minimize)
+                        // Minimalist floating caption buttons
                         let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
                         if cresp.hovered() {
                             ui.painter().circle_filled(cr.center(), 14.0, t.err);
@@ -508,7 +775,7 @@ impl NyadesTreeLiquidApp {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
-                        // Quota Watch signature grouped glass capsule: `Export | Appearance`
+                        // Grouped glass capsule: `Export | Appearance`
                         let (grp_r, _) = ui.allocate_exact_size(Vec2::new(186.0, 34.0), Sense::hover());
                         let left_r = Rect::from_min_max(grp_r.min, Pos2::new(grp_r.left() + 82.0, grp_r.bottom()));
                         let right_r = Rect::from_min_max(Pos2::new(grp_r.left() + 82.0, grp_r.top()), grp_r.max);
@@ -545,15 +812,22 @@ impl NyadesTreeLiquidApp {
                             self.active_modal = if self.active_modal == ActiveModal::Appearance { ActiveModal::None } else { ActiveModal::Appearance };
                         }
 
-                        // Quota Watch signature status glass capsule (`1:1 Sample · 7,095 tris · 357 µs ›`)
-                        let is_exact = self.session.exact_sample_path.is_some();
+                        // Live VRChat / Game Budget & Telemetry Glass Capsule
+                        let budget = analyze_budget(&self.session.mesh, self.session.project.budget_target);
+                        let rank_col = match budget.rank.as_str() {
+                            "Excellent" | "Good" => t.ok,
+                            "Medium" => t.warn,
+                            _ => t.err,
+                        };
                         let pill_txt = format!(
-                            "{}  ·  {} tris  ·  {} us  ›",
-                            if is_exact { "1:1 Sample" } else { "Procedural" },
-                            self.session.mesh.stats.total_triangles,
+                            "{}: {}  ·  {} tris  ·  {} DC  ·  {} us",
+                            budget.target,
+                            budget.rank,
+                            budget.triangles,
+                            budget.draw_calls,
                             self.last_op_us
                         );
-                        let pill_w = (pill_txt.len() as f32 * 6.8 + 42.0).max(230.0);
+                        let pill_w = (pill_txt.len() as f32 * 6.5 + 38.0).clamp(260.0, 390.0);
                         let (sr, sresp) = ui.allocate_exact_size(Vec2::new(pill_w, 34.0), Sense::click());
                         glass.push(
                             sr,
@@ -567,28 +841,34 @@ impl NyadesTreeLiquidApp {
                             0.0,
                         );
                         let p = ui.painter();
-                        p.circle_filled(Pos2::new(sr.left() + 16.0, sr.center().y), 3.8, if is_exact { t.ok } else { t.accent });
+                        p.circle_filled(Pos2::new(sr.left() + 15.0, sr.center().y), 3.8, rank_col);
                         p.text(
-                            Pos2::new(sr.left() + 28.0, sr.center().y),
+                            Pos2::new(sr.left() + 26.0, sr.center().y),
                             Align2::LEFT_CENTER,
                             pill_txt,
-                            semibold_font(12.5),
+                            semibold_font(12.2),
                             t.fg,
                         );
                         if sresp.clicked() {
-                            self.route = if self.route == StudioRoute::Samples { StudioRoute::Viewport } else { StudioRoute::Samples };
+                            self.session.project.budget_target = match self.session.project.budget_target {
+                                BudgetTarget::QuestWorld => BudgetTarget::PcVrchat,
+                                BudgetTarget::PcVrchat => BudgetTarget::GameStandard,
+                                BudgetTarget::GameStandard => BudgetTarget::HeroCinematic,
+                                BudgetTarget::HeroCinematic => BudgetTarget::QuestWorld,
+                            };
+                            self.status_notice = format!("Budget target -> {}", self.session.project.budget_target.as_str());
                         }
                     });
                 });
             });
     }
 
-    fn draw_viewport_stage(&mut self, ctx: &egui::Context, glass: &mut GlassQueue, stage_rect: Rect) {
+    fn draw_viewport_stage(&mut self, ctx: &egui::Context, glass: &mut GlassQueue, stage_rect: Rect, screen_rect: Rect) {
         let t = self.theme;
         let modal_open = self.active_modal != ActiveModal::None;
 
-        // Top floating viewport pill controls (Quota Watch sub-header bar!)
-        let bar_rect = Rect::from_min_size(stage_rect.min, Vec2::new(stage_rect.width(), 38.0));
+        // Top floating viewport pill controls (Row 1: Camera + Shading | Undo/Redo/Seed)
+        let bar_rect = Rect::from_min_size(stage_rect.min, Vec2::new(stage_rect.width(), 36.0));
         egui::Area::new(Id::new("qw_stage_bar"))
             .fixed_pos(bar_rect.min)
             .order(Order::Middle)
@@ -596,68 +876,113 @@ impl NyadesTreeLiquidApp {
                 ui.set_min_size(bar_rect.size());
                 ui.set_max_size(bar_rect.size());
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    // Camera preset segmented pills
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     for (lbl, preset) in [
                         ("Persp", CameraPreset::Perspective),
                         ("Front", CameraPreset::Front),
                         ("Side", CameraPreset::Side),
                         ("Top", CameraPreset::Top),
                     ] {
-                        if glass_pill_button(ui, Some(glass), lbl, self.session.camera == preset, t, 50.0, 29.0).clicked() {
+                        if glass_pill_button(ui, Some(glass), lbl, self.session.camera == preset, t, 46.0, 28.0).clicked() {
                             self.session.camera = preset;
                             self.camera.frame_bbox(self.session.mesh.bbox, preset);
                         }
                     }
 
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     for (lbl, mode) in [
-                        ("Tex", MaterialMode::Textured),
+                        ("PBR", MaterialMode::Textured),
                         ("Wire", MaterialMode::Wireframe),
                         ("Norm", MaterialMode::Normals),
                         ("AO", MaterialMode::AmbientOcclusion),
+                        ("Wind", MaterialMode::Wind),
+                        ("UV", MaterialMode::UvChecker),
                     ] {
-                        if glass_pill_button(ui, None, lbl, self.session.project.general.material_mode == mode, t, 42.0, 29.0).clicked() {
+                        if glass_pill_button(ui, None, lbl, self.session.project.general.material_mode == mode, t, 36.0, 28.0).clicked() {
                             self.session.project.general.material_mode = mode;
                         }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        if glass_pill_button(ui, None, "Sway", self.wind_enabled, t, 44.0, 29.0).clicked() {
-                            self.wind_enabled = !self.wind_enabled;
-                        }
-                        if glass_pill_button(ui, None, "Grid", self.show_grid, t, 42.0, 29.0).clicked() {
-                            self.show_grid = !self.show_grid;
-                        }
-                        if glass_pill_button(ui, None, "Seed", false, t, 46.0, 29.0).clicked() {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if glass_pill_button(ui, None, "Seed", false, t, 42.0, 28.0).clicked() {
                             let s = self.session.randomize_seed();
                             self.sync_after_edit(false);
                             self.status_notice = format!("Randomized seed -> {s}");
                         }
-                        if glass_pill_button(ui, None, "Redo", false, t, 44.0, 29.0).clicked() && self.session.redo() {
+                        if glass_pill_button(ui, None, "Redo", false, t, 40.0, 28.0).clicked() && self.session.redo() {
                             self.sync_after_edit(false);
                         }
-                        if glass_pill_button(ui, None, "Undo", false, t, 44.0, 29.0).clicked() && self.session.undo() {
+                        if glass_pill_button(ui, None, "Undo", false, t, 40.0, 28.0).clicked() && self.session.undo() {
                             self.sync_after_edit(false);
                         }
                     });
                 });
             });
 
-        // Interactive 3D Orbit / Pan / Zoom capture area
-        let interact_rect = Rect::from_min_max(Pos2::new(stage_rect.left(), stage_rect.top() + 44.0), Pos2::new(stage_rect.right(), stage_rect.bottom() - 48.0));
+        // Secondary floating compact toolbar: Direct 3D Sculpting + Viewport Visual Aids (Shadows, Human Scale, 3x3 Grove, Split A/B, Sway)
+        let sub_rect = Rect::from_min_size(Pos2::new(stage_rect.left(), stage_rect.top() + 40.0), Vec2::new(stage_rect.width(), 30.0));
+        egui::Area::new(Id::new("qw_stage_subbar"))
+            .fixed_pos(sub_rect.min)
+            .order(Order::Middle)
+            .show(ctx, |ui| {
+                ui.set_min_size(sub_rect.size());
+                ui.set_max_size(sub_rect.size());
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for tool in [SculptTool::Orbit, SculptTool::Pick, SculptTool::Draw, SculptTool::Prune, SculptTool::Bend] {
+                        if glass_pill_button(ui, None, tool.label(), self.sculpt_tool == tool, t, 42.0, 24.0).clicked() {
+                            self.sculpt_tool = tool;
+                            self.active_draw_stroke.clear();
+                            self.bending_branch_id = None;
+                        }
+                    }
+                    let has_sculpt = !self.session.project.sculpt.pruned_branch_ids.is_empty()
+                        || !self.session.project.sculpt.bend_overrides.is_empty()
+                        || !self.session.project.sculpt.drawn_splines.is_empty();
+                    if has_sculpt && glass_pill_button(ui, None, "Clear", false, t, 42.0, 24.0).clicked() {
+                        self.session.project.sculpt = ManualSculptOverrides::default();
+                        self.session.mark_dirty();
+                        self.sync_after_edit(false);
+                        self.status_notice = "Cleared manual 3D sculpt overrides".into();
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if glass_pill_button(ui, None, "Split", self.split_enabled, t, 40.0, 24.0).clicked() {
+                            self.split_enabled = !self.split_enabled;
+                        }
+                        if glass_pill_button(ui, None, "Grove", self.show_grove, t, 44.0, 24.0).clicked() {
+                            self.show_grove = !self.show_grove;
+                        }
+                        if glass_pill_button(ui, None, "1.75m", self.show_human_scale, t, 46.0, 24.0).clicked() {
+                            self.show_human_scale = !self.show_human_scale;
+                        }
+                        if glass_pill_button(ui, None, "Shadow", self.show_shadows, t, 52.0, 24.0).clicked() {
+                            self.show_shadows = !self.show_shadows;
+                        }
+                        if glass_pill_button(ui, None, "Sway", self.wind_enabled, t, 40.0, 24.0).clicked() {
+                            self.wind_enabled = !self.wind_enabled;
+                        }
+                        if glass_pill_button(ui, None, "Grid", self.show_grid, t, 38.0, 24.0).clicked() {
+                            self.show_grid = !self.show_grid;
+                        }
+                    });
+                });
+            });
+
+        // Interactive 3D Orbit / Pan / Zoom + Direct Sculpting (Pick / Draw / Prune / Bend)
+        let interact_rect = Rect::from_min_max(Pos2::new(stage_rect.left(), stage_rect.top() + 74.0), Pos2::new(stage_rect.right(), stage_rect.bottom() - 42.0));
+        let stage_gl_rect = [stage_rect.left(), stage_rect.top() + 72.0, stage_rect.width(), (stage_rect.height() - 112.0).max(100.0)];
+
         if !modal_open {
             egui::Area::new(Id::new("qw_orbit_hit"))
                 .fixed_pos(interact_rect.min)
                 .order(Order::Middle)
                 .show(ctx, |ui| {
                     let (_, resp) = ui.allocate_exact_size(interact_rect.size(), Sense::click_and_drag());
-                    if resp.dragged_by(egui::PointerButton::Primary) {
-                        let d = resp.drag_delta();
-                        self.camera.yaw -= d.x * 0.0085;
-                        self.camera.pitch = (self.camera.pitch + d.y * 0.0075).clamp(-1.48, 1.52);
-                    }
+
+                    // Right/middle drag always pans; scroll always zooms
                     if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
                         let d = resp.drag_delta();
                         self.camera.pan(d.x, d.y);
@@ -667,6 +992,173 @@ impl NyadesTreeLiquidApp {
                         if scroll.abs() > 0.01 {
                             let factor = (1.0 - scroll * 0.0016).clamp(0.75, 1.35);
                             self.camera.distance = (self.camera.distance * factor).clamp(0.35, 250.0);
+                        }
+                    }
+
+                    // Primary button routes to Orbit OR active Direct 3D Sculpt tool
+                    match self.sculpt_tool {
+                        SculptTool::Orbit => {
+                            if resp.dragged_by(egui::PointerButton::Primary) {
+                                let d = resp.drag_delta();
+                                self.camera.yaw -= d.x * 0.0085;
+                                self.camera.pitch = (self.camera.pitch + d.y * 0.0075).clamp(-1.48, 1.52);
+                            }
+                        }
+                        SculptTool::Pick => {
+                            if resp.clicked_by(egui::PointerButton::Primary) {
+                                if let Some(pos) = resp.interact_pointer_pos() {
+                                    let (ro, rd) = self.camera.screen_ray([pos.x, pos.y], screen_rect.width(), screen_rect.height(), stage_gl_rect);
+                                    if let Some(hit) = pick_mesh_ray(&self.session.mesh, ro, rd) {
+                                        match hit.kind {
+                                            PartKind::Trunk => {
+                                                self.active_tab = TabKind::Trunk;
+                                                self.session.project.selected_trunk = hit.generator_index.min(self.session.project.trunks.len().saturating_sub(1));
+                                            }
+                                            PartKind::Branch | PartKind::Branchlet => {
+                                                self.active_tab = TabKind::Branch;
+                                                self.session.project.selected_branch = hit.generator_index.min(self.session.project.branches.len().saturating_sub(1));
+                                            }
+                                            PartKind::Leaf => {
+                                                self.active_tab = TabKind::Leaf;
+                                                self.session.project.selected_leaf = hit.generator_index.min(self.session.project.leaves.len().saturating_sub(1));
+                                            }
+                                            _ => self.active_tab = TabKind::Mesh,
+                                        }
+                                        self.status_notice = format!("Picked {:?} #{}", hit.kind, hit.generator_index + 1);
+                                    }
+                                }
+                            }
+                        }
+                        SculptTool::Prune => {
+                            if resp.clicked_by(egui::PointerButton::Primary) {
+                                if let Some(pos) = resp.interact_pointer_pos() {
+                                    let (ro, rd) = self.camera.screen_ray([pos.x, pos.y], screen_rect.width(), screen_rect.height(), stage_gl_rect);
+                                    if let Some(hit) = pick_mesh_ray(&self.session.mesh, ro, rd) {
+                                        if let Some(bid) = hit.branch_id {
+                                            if !self.session.project.sculpt.pruned_branch_ids.contains(&bid) {
+                                                self.session.project.sculpt.pruned_branch_ids.push(bid);
+                                                self.session.mark_dirty();
+                                                self.sync_after_edit(false);
+                                                self.status_notice = format!("Pruned branch #{bid}");
+                                            }
+                                        } else {
+                                            self.status_notice = "Click directly on a branch to prune it".into();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        SculptTool::Bend => {
+                            if resp.drag_started_by(egui::PointerButton::Primary) {
+                                if let Some(pos) = resp.interact_pointer_pos() {
+                                    let (ro, rd) = self.camera.screen_ray([pos.x, pos.y], screen_rect.width(), screen_rect.height(), stage_gl_rect);
+                                    self.bending_branch_id = pick_mesh_ray(&self.session.mesh, ro, rd).and_then(|h| h.branch_id);
+                                }
+                            }
+                            if resp.dragged_by(egui::PointerButton::Primary) {
+                                if let Some(bid) = self.bending_branch_id {
+                                    let d = resp.drag_delta();
+                                    let scale = self.camera.distance * 0.0022;
+                                    let fwd = (self.camera.target - self.camera.eye()).normalize_or(glam::Vec3::NEG_Z);
+                                    let right = fwd.cross(glam::Vec3::Y).normalize_or(glam::Vec3::X);
+                                    let up = right.cross(fwd).normalize_or(glam::Vec3::Y);
+                                    let world_delta = (right * d.x - up * d.y) * scale;
+                                    if let Some(ov) = self.session.project.sculpt.bend_overrides.iter_mut().find(|b| b.branch_id == bid) {
+                                        ov.delta_xyz[0] += world_delta.x;
+                                        ov.delta_xyz[1] += world_delta.y;
+                                        ov.delta_xyz[2] += world_delta.z;
+                                    } else {
+                                        self.session.project.sculpt.bend_overrides.push(BranchBendOverride {
+                                            branch_id: bid,
+                                            delta_xyz: world_delta.to_array(),
+                                        });
+                                    }
+                                    self.session.mark_dirty();
+                                    self.sync_after_edit(false);
+                                    self.status_notice = format!("Bending branch #{bid}");
+                                }
+                            }
+                            if resp.drag_stopped() {
+                                self.bending_branch_id = None;
+                            }
+                        }
+                        SculptTool::Draw => {
+                            if resp.dragged_by(egui::PointerButton::Primary) {
+                                if let Some(pos) = resp.interact_pointer_pos() {
+                                    let (ro, rd) = self.camera.screen_ray([pos.x, pos.y], screen_rect.width(), screen_rect.height(), stage_gl_rect);
+                                    // Intersect ray with camera-facing plane passing through camera target
+                                    let plane_n = (self.camera.target - self.camera.eye()).normalize_or(glam::Vec3::NEG_Z);
+                                    let denom = rd.dot(plane_n);
+                                    if denom.abs() > 1e-4 {
+                                        let t_hit = (self.camera.target - ro).dot(plane_n) / denom;
+                                        if t_hit > 0.05 {
+                                            let wp = (ro + rd * t_hit).to_array();
+                                            let push = self.active_draw_stroke.last().map(|last| {
+                                                let dx = wp[0] - last[0];
+                                                let dy = wp[1] - last[1];
+                                                let dz = wp[2] - last[2];
+                                                dx * dx + dy * dy + dz * dz > 0.008
+                                            }).unwrap_or(true);
+                                            if push && self.active_draw_stroke.len() < 48 {
+                                                self.active_draw_stroke.push(wp);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if resp.drag_stopped() && self.active_draw_stroke.len() >= 3 {
+                                let base_r = (self.session.mesh.stats.height_m * 0.015).clamp(0.012, 0.08);
+                                let pts = std::mem::take(&mut self.active_draw_stroke);
+                                self.session.project.sculpt.drawn_splines.push(DrawnBranchSpline {
+                                    points: pts,
+                                    base_radius: base_r,
+                                    tip_radius: base_r * 0.16,
+                                });
+                                self.session.mark_dirty();
+                                self.sync_after_edit(false);
+                                self.status_notice = "Added sculpted 3D branch spline".into();
+                            }
+                        }
+                    }
+
+                    // A/B Split-Screen draggable divider curtain!
+                    if self.split_enabled {
+                        let split_x = stage_rect.left() + stage_rect.width() * self.split_x_frac;
+                        let p = ui.painter();
+                        p.line_segment(
+                            [Pos2::new(split_x, interact_rect.top()), Pos2::new(split_x, interact_rect.bottom())],
+                            Stroke::new(2.0_f32, t.accent),
+                        );
+                        let handle_r = Rect::from_center_size(Pos2::new(split_x, interact_rect.center().y), Vec2::new(22.0, 44.0));
+                        let hresp = ui.interact(handle_r, Id::new("qw_split_handle"), Sense::drag());
+                        if hresp.dragged() {
+                            if let Some(pos) = hresp.interact_pointer_pos() {
+                                self.split_x_frac = ((pos.x - stage_rect.left()) / stage_rect.width().max(1.0)).clamp(0.10, 0.90);
+                            }
+                        }
+                        p.rect_filled(handle_r, CornerRadius::same(11), t.accent);
+                        p.text(handle_r.center(), Align2::CENTER_CENTER, "↔", semibold_font(12.0), t.on_accent);
+
+                        // Right-side split mode cycle pill
+                        let mode_r = Rect::from_min_size(Pos2::new(split_x + 10.0, interact_rect.top() + 6.0), Vec2::new(112.0, 24.0));
+                        let mresp = ui.interact(mode_r, Id::new("qw_split_mode_pill"), Sense::click());
+                        p.rect_filled(mode_r, CornerRadius::same(12), Color32::from_rgba_unmultiplied(12, 16, 24, 195));
+                        p.rect_stroke(mode_r, CornerRadius::same(12), Stroke::new(1.0_f32, t.accent), StrokeKind::Inside);
+                        p.text(
+                            mode_r.center(),
+                            Align2::CENTER_CENTER,
+                            format!("B: {}", self.split_right_mode.as_str()),
+                            semibold_font(11.0),
+                            Color32::WHITE,
+                        );
+                        if mresp.clicked() {
+                            self.split_right_mode = match self.split_right_mode {
+                                MaterialMode::Wireframe => MaterialMode::Normals,
+                                MaterialMode::Normals => MaterialMode::AmbientOcclusion,
+                                MaterialMode::AmbientOcclusion => MaterialMode::Wind,
+                                MaterialMode::Wind => MaterialMode::UvChecker,
+                                _ => MaterialMode::Wireframe,
+                            };
                         }
                     }
                 });
@@ -690,15 +1182,57 @@ impl NyadesTreeLiquidApp {
                             "H {:.2}m · W {:.2}m · D {:.2}m",
                             st.height_m, st.width_m, st.depth_m
                         ))
-                        .font(FontId::monospace(11.8))
+                        .font(FontId::monospace(11.6))
                         .color(t.accent_text),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(14.0);
-                        ui.label(egui::RichText::new(&self.status_notice).size(11.8).color(t.muted));
+                        ui.label(egui::RichText::new(&self.status_notice).size(11.6).color(t.muted));
                     });
                 });
             });
+    }
+
+    fn draw_hierarchy_minimap(&mut self, ui: &mut egui::Ui) {
+        let t = self.theme;
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(12), soft_fill(t, 12, 115));
+        p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0_f32, soft_border(t)), StrokeKind::Inside);
+
+        let nodes = [
+            (TabKind::Trunk, format!("Trunk ({})", self.session.project.trunks.len())),
+            (TabKind::Branch, format!("Branch ({})", self.session.project.branches.len())),
+            (TabKind::Leaf, format!("Leaf ({})", self.session.project.leaves.len())),
+            (TabKind::Mesh, format!("Mesh ({})", self.session.project.meshes.len())),
+        ];
+        let step = (w - 16.0) / 4.0;
+        let cy = rect.center().y;
+        for i in 0..3 {
+            let x0 = rect.left() + 8.0 + step * (i as f32 + 0.88);
+            let x1 = rect.left() + 8.0 + step * ((i + 1) as f32 + 0.12);
+            p.line_segment([Pos2::new(x0, cy), Pos2::new(x1, cy)], Stroke::new(1.3_f32, soft_border(t)));
+        }
+        for (i, (tab, lbl)) in nodes.into_iter().enumerate() {
+            let cx = rect.left() + 8.0 + step * (i as f32 + 0.5);
+            let nr = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(step - 8.0, 24.0));
+            let resp = ui.interact(nr, Id::new(("qw_hnode", i)), Sense::click());
+            let active = self.active_tab == tab;
+            let fill = if active {
+                Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), if t.is_dark { 58 } else { 36 })
+            } else if resp.hovered() {
+                soft_fill(t, 28, 185)
+            } else {
+                soft_fill(t, 14, 150)
+            };
+            p.rect_filled(nr, CornerRadius::same(9), fill);
+            p.rect_stroke(nr, CornerRadius::same(9), Stroke::new(1.0_f32, if active { t.accent } else { soft_border(t) }), StrokeKind::Inside);
+            p.text(nr.center(), Align2::CENTER_CENTER, lbl, if active { semibold_font(10.8) } else { FontId::proportional(10.6) }, t.fg);
+            if resp.clicked() {
+                self.active_tab = tab;
+            }
+        }
     }
 
     fn draw_inspector_card(&mut self, ctx: &egui::Context, glass: &mut GlassQueue, card_rect: Rect) {
@@ -723,6 +1257,10 @@ impl NyadesTreeLiquidApp {
                 ui.set_min_size(inner.size());
                 ui.set_max_size(inner.size());
 
+                // Visual SpeedTree-style Hierarchy Mini-Map
+                self.draw_hierarchy_minimap(ui);
+                ui.add_space(6.0);
+
                 // 5-tab rounded segmented strip
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -734,26 +1272,25 @@ impl NyadesTreeLiquidApp {
                         ("Leaf", TabKind::Leaf),
                         ("Mesh", TabKind::Mesh),
                     ] {
-                        if glass_pill_button(ui, None, lbl, self.active_tab == tab, t, tw, 30.0).clicked() {
+                        if glass_pill_button(ui, None, lbl, self.active_tab == tab, t, tw, 28.0).clicked() {
                             self.active_tab = tab;
                         }
                     }
                 });
                 ui.add_space(6.0);
 
-                // Fixed semantic green pill badge when viewing an exact 1:1 Tree It sample
                 if let Some(ref sample_path) = self.session.exact_sample_path.clone() {
-                    let (br, _) = ui.allocate_exact_size(Vec2::new(inner.width(), 46.0), Sense::hover());
+                    let (br, _) = ui.allocate_exact_size(Vec2::new(inner.width(), 44.0), Sense::hover());
                     let p = ui.painter();
                     p.rect_filled(br, CornerRadius::same(12), Color32::from_rgba_unmultiplied(t.ok.r(), t.ok.g(), t.ok.b(), 26));
                     p.rect_stroke(br, CornerRadius::same(12), Stroke::new(1.0_f32, t.ok), StrokeKind::Inside);
                     let fname = sample_path.file_name().and_then(|s| s.to_str()).unwrap_or("sample.tre");
-                    p.text(Pos2::new(br.left() + 12.0, br.top() + 14.0), Align2::LEFT_CENTER, "1:1 EXACT TREE IT SAMPLE", semibold_font(11.2), t.ok);
+                    p.text(Pos2::new(br.left() + 12.0, br.top() + 14.0), Align2::LEFT_CENTER, "1:1 EXACT TREE IT SAMPLE", semibold_font(11.0), t.ok);
                     p.text(
-                        Pos2::new(br.left() + 12.0, br.top() + 31.0),
+                        Pos2::new(br.left() + 12.0, br.top() + 30.0),
                         Align2::LEFT_CENTER,
-                        format!("{fname} · {} us load (drag sliders for live edit)", self.last_op_us),
-                        FontId::proportional(11.5),
+                        format!("{fname} · {} us load (drag sliders to edit)", self.last_op_us),
+                        FontId::proportional(11.2),
                         t.fg,
                     );
                     ui.add_space(6.0);
@@ -778,11 +1315,95 @@ impl NyadesTreeLiquidApp {
             });
     }
 
+    fn draw_proc_swatch_picker(
+        thumbs: &mut ThumbnailBank,
+        ui: &mut egui::Ui,
+        uris: &[&str],
+        current: &mut TextureSet,
+        t: ResolvedTheme,
+    ) -> bool {
+        let mut ch = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for &uri in uris {
+                let short = uri.rsplit('/').next().unwrap_or(uri).replace('_', " ");
+                let selected = current.diffuse.as_deref() == Some(uri);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(42.0, 42.0), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(r, CornerRadius::same(10), soft_fill(t, 18, 140));
+                if let Some(tid) = thumbs.get_or_request_swatch(uri, 48) {
+                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                    p.image(tid, r.shrink(2.0), uv, Color32::WHITE);
+                }
+                let border = if selected { t.accent } else if resp.hovered() { t.fg } else { soft_border(t) };
+                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, border), StrokeKind::Inside);
+                if resp.on_hover_text(format!("Built-in PBR: {short}")).clicked() {
+                    *current = presets::proc_tex_set(uri);
+                    ch = true;
+                }
+            }
+        });
+        ch
+    }
+
     fn draw_tab_tree(&mut self, ui: &mut egui::Ui) -> bool {
         let t = self.theme;
         let mut ch = false;
-        let g = &mut self.session.project.general;
 
+        section_micro_header(ui, "Botany, age & seasons", t);
+        let me = &mut self.session.project.macro_env;
+        ch |= glass_slider(ui, "Biological Age (0.5=Mature)", &mut me.age, 0.0, 1.0, 2, "", t);
+        ch |= glass_slider(ui, "Season (Spr/Sum/Aut/Win)", &mut me.season, 0.0, 1.0, 2, "", t);
+        ch |= glass_slider(ui, "Snow Accumulation", &mut me.snow_amount, 0.0, 1.0, 2, "", t);
+        ch |= glass_slider(ui, "Leaf Normal Transfer", &mut me.leaf_normal_transfer, 0.0, 1.0, 2, "", t);
+        ch |= glass_slider(ui, "Branch Collar Weld", &mut me.collar_weld, 0.0, 1.0, 2, "", t);
+
+        section_micro_header(ui, "Space colonization & obstacles", t);
+        let sc = &mut self.session.project.space_colonization;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Enable Space Colonization").size(12.8).color(t.fg));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ch |= glass_toggle(ui, &mut sc.enabled, t);
+            });
+        });
+        if sc.enabled {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for (lbl, env) in [
+                    ("Sphere", CrownEnvelope::Sphere),
+                    ("Cone", CrownEnvelope::Cone),
+                    ("Dome", CrownEnvelope::Dome),
+                    ("Bonsai", CrownEnvelope::BonsaiCloud),
+                    ("Arch", CrownEnvelope::Arch),
+                ] {
+                    if glass_pill_button(ui, None, lbl, sc.envelope == env, t, 52.0, 24.0).clicked() {
+                        sc.envelope = env;
+                        ch = true;
+                    }
+                }
+            });
+            ch |= glass_slider(ui, "Crown Radius", &mut sc.envelope_radius, 0.4, 6.0, 2, "m", t);
+            ch |= glass_slider(ui, "Crown Height", &mut sc.envelope_height, 0.4, 8.0, 2, "m", t);
+        }
+        ui.horizontal(|ui| {
+            let hw = (ui.available_width() - 6.0) * 0.5;
+            if glass_pill_button(ui, None, "+ Obstacle Wall", false, t, hw, 26.0).clicked() {
+                let n = sc.obstacles.len() + 1;
+                sc.obstacles.push(ObstacleBox {
+                    name: format!("Wall {n}"),
+                    center: [0.95, 1.6, 0.0],
+                    half_extents: [0.25, 1.5, 1.1],
+                    repel_strength: 1.5,
+                });
+                ch = true;
+            }
+            if glass_pill_button(ui, None, &format!("Clear ({})", sc.obstacles.len()), false, t, hw, 26.0).clicked() && !sc.obstacles.is_empty() {
+                sc.obstacles.clear();
+                ch = true;
+            }
+        });
+
+        let g = &mut self.session.project.general;
         section_micro_header(ui, "General", t);
         let mut seed_f = g.seed as f32;
         if glass_slider(ui, "Random Seed", &mut seed_f, 1.0, 9999.0, 0, "", t) { g.seed = seed_f.round() as u32; ch = true; }
@@ -799,7 +1420,7 @@ impl NyadesTreeLiquidApp {
                 ("Leaves", &mut g.show_leaves),
                 ("Meshes", &mut g.show_meshes),
             ] {
-                if glass_pill_button(ui, None, lbl, *flag, t, 76.0, 26.0).clicked() {
+                if glass_pill_button(ui, None, lbl, *flag, t, 72.0, 25.0).clicked() {
                     *flag = !*flag;
                     ch = true;
                 }
@@ -811,9 +1432,6 @@ impl NyadesTreeLiquidApp {
         ch |= glass_slider(ui, "Scale Y", &mut g.scale_xyz[1], 10.0, 300.0, 0, "%", t);
         ch |= glass_slider(ui, "Scale Z", &mut g.scale_xyz[2], 10.0, 300.0, 0, "%", t);
         ch |= glass_slider(ui, "Rotation Y", &mut g.rotation_deg[1], -180.0, 180.0, 0, "°", t);
-        let j = &mut self.session.project.joints;
-        ch |= glass_slider(ui, "Joint Length", &mut j.length, 20.0, 250.0, 0, "%", t);
-        ch |= glass_slider(ui, "Joint Radius", &mut j.radius_width, 20.0, 250.0, 0, "%", t);
         ch
     }
 
@@ -824,7 +1442,7 @@ impl NyadesTreeLiquidApp {
         ui.horizontal_wrapped(|ui| {
             for i in 0..self.session.project.trunks.len() {
                 let nm = self.session.project.trunks[i].name.clone();
-                if glass_pill_button(ui, None, &nm, self.session.project.selected_trunk == i, t, 88.0, 26.0).clicked() {
+                if glass_pill_button(ui, None, &nm, self.session.project.selected_trunk == i, t, 86.0, 25.0).clicked() {
                     self.session.project.selected_trunk = i;
                 }
             }
@@ -858,17 +1476,23 @@ impl NyadesTreeLiquidApp {
         if glass_slider(ui, "Split Count", &mut sc, 0.0, 6.0, 0, "", t) { tr.split_count = sc as u32; ch = true; }
         ch |= glass_slider(ui, "Split Angle", &mut tr.split_angle, 5.0, 80.0, 1, "°", t);
 
-        section_micro_header(ui, "Bark texture", t);
-        let cur_tex = tr.texture.diffuse.as_deref().and_then(|p| std::path::Path::new(p).file_name()).and_then(|s| s.to_str()).unwrap_or("None");
+        section_micro_header(ui, "Built-in PBR bark swatches", t);
+        ch |= Self::draw_proc_swatch_picker(&mut self.thumbs, ui, PROC_BARK_URIS, &mut tr.texture, t);
+
+        let cur_tex = tr.texture.diffuse.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).unwrap_or("None");
         egui::ComboBox::from_id_salt("qw_bark_tex").selected_text(cur_tex).width(ui.available_width()).show_ui(ui, |ui| {
             if ui.selectable_label(tr.texture.diffuse.is_none(), "None (vertex color)").clicked() {
-                tr.texture.diffuse = None;
+                tr.texture.clear_all();
                 ch = true;
             }
             for tex_p in &self.bark_textures {
-                let fname = std::path::Path::new(tex_p).file_name().and_then(|s| s.to_str()).unwrap_or(tex_p);
+                let fname = tex_p.rsplit(['/', '\\']).next().unwrap_or(tex_p);
                 if ui.selectable_label(tr.texture.diffuse.as_deref() == Some(tex_p.as_str()), fname).clicked() {
-                    tr.texture.diffuse = Some(tex_p.clone());
+                    if tex_p.starts_with("proc://") {
+                        tr.texture = presets::proc_tex_set(tex_p);
+                    } else {
+                        tr.texture.diffuse = Some(tex_p.clone());
+                    }
                     ch = true;
                 }
             }
@@ -883,7 +1507,7 @@ impl NyadesTreeLiquidApp {
         ui.horizontal_wrapped(|ui| {
             for i in 0..self.session.project.branches.len() {
                 let nm = self.session.project.branches[i].name.clone();
-                if glass_pill_button(ui, None, &nm, self.session.project.selected_branch == i, t, 86.0, 26.0).clicked() {
+                if glass_pill_button(ui, None, &nm, self.session.project.selected_branch == i, t, 84.0, 25.0).clicked() {
                     self.session.project.selected_branch = i;
                 }
             }
@@ -928,7 +1552,7 @@ impl NyadesTreeLiquidApp {
         ui.horizontal_wrapped(|ui| {
             for i in 0..self.session.project.leaves.len() {
                 let nm = self.session.project.leaves[i].name.clone();
-                if glass_pill_button(ui, None, &nm, self.session.project.selected_leaf == i, t, 86.0, 26.0).clicked() {
+                if glass_pill_button(ui, None, &nm, self.session.project.selected_leaf == i, t, 84.0, 25.0).clicked() {
                     self.session.project.selected_leaf = i;
                 }
             }
@@ -951,17 +1575,23 @@ impl NyadesTreeLiquidApp {
         ch |= glass_slider(ui, "Prune Overlap", &mut lf.prune_overlap, 0.0, 100.0, 0, "%", t);
         ch |= glass_curve_editor(ui, "lf_len_c", "Leaf Size Curve", &mut lf.length_curve, t);
 
-        section_micro_header(ui, "Leaf / needle texture", t);
-        let cur_tex = lf.texture.diffuse.as_deref().and_then(|p| std::path::Path::new(p).file_name()).and_then(|s| s.to_str()).unwrap_or("None");
+        section_micro_header(ui, "Built-in PBR foliage swatches", t);
+        ch |= Self::draw_proc_swatch_picker(&mut self.thumbs, ui, PROC_LEAF_URIS, &mut lf.texture, t);
+
+        let cur_tex = lf.texture.diffuse.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).unwrap_or("None");
         egui::ComboBox::from_id_salt("qw_leaf_tex").selected_text(cur_tex).width(ui.available_width()).show_ui(ui, |ui| {
             if ui.selectable_label(lf.texture.diffuse.is_none(), "None (solid tint)").clicked() {
-                lf.texture.diffuse = None;
+                lf.texture.clear_all();
                 ch = true;
             }
             for tex_p in &self.leaf_textures {
-                let fname = std::path::Path::new(tex_p).file_name().and_then(|s| s.to_str()).unwrap_or(tex_p);
+                let fname = tex_p.rsplit(['/', '\\']).next().unwrap_or(tex_p);
                 if ui.selectable_label(lf.texture.diffuse.as_deref() == Some(tex_p.as_str()), fname).clicked() {
-                    lf.texture.diffuse = Some(tex_p.clone());
+                    if tex_p.starts_with("proc://") {
+                        lf.texture = presets::proc_tex_set(tex_p);
+                    } else {
+                        lf.texture.diffuse = Some(tex_p.clone());
+                    }
                     ch = true;
                 }
             }
@@ -991,13 +1621,134 @@ impl NyadesTreeLiquidApp {
                 ("Cone", PrimitiveType::Cone),
                 ("Custom OBJ", PrimitiveType::CustomObj),
             ] {
-                if glass_pill_button(ui, None, lbl, m.primitive == prim, t, 76.0, 26.0).clicked() {
+                if glass_pill_button(ui, None, lbl, m.primitive == prim, t, 74.0, 25.0).clicked() {
                     m.primitive = prim;
                     ch = true;
                 }
             }
         });
+        if glass_pill_button(ui, None, "Browse Custom .OBJ...", false, t, ui.available_width(), 28.0).clicked() {
+            if let Some(p) = rfd::FileDialog::new().add_filter("Wavefront OBJ", &["obj"]).pick_file() {
+                m.primitive = PrimitiveType::CustomObj;
+                m.custom_mesh_path = Some(p.to_string_lossy().into_owned());
+                if m.count == 0 { m.count = 16; }
+                ch = true;
+            }
+        }
         ch
+    }
+
+    fn draw_breed_page(&mut self, ctx: &egui::Context, glass: &mut GlassQueue, content_rect: Rect) {
+        let t = self.theme;
+        glass.push(content_rect, 18.0, GlassCorner::Squircle, GlassKind::Card, u32_to_f32(t.panel_u32), 0.46, 0.0, 0.0, 0.0);
+        let inner = content_rect.shrink2(Vec2::new(18.0, 16.0));
+        let mut adopt_idx: Option<usize> = None;
+        let mut evolve_idx: Option<usize> = None;
+
+        egui::Area::new(Id::new("qw_breed_area"))
+            .fixed_pos(inner.min)
+            .order(Order::Middle)
+            .show(ctx, |ui| {
+                ui.set_min_size(inner.size());
+                ui.set_max_size(inner.size());
+
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Evolutionary Breed 3×3 Gallery").font(semibold_font(15.5)).color(t.fg));
+                    ui.label(egui::RichText::new("Click any sibling to adopt, or Evolve to breed its next generation").size(12.0).color(t.muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if glass_primary_button(ui, None, "Re-roll 9", t, 94.0, 30.0).clicked() {
+                            self.regenerate_breed_gallery();
+                        }
+                        ui.add_space(6.0);
+                        ui.add_sized([150.0, 28.0], |ui: &mut egui::Ui| {
+                            let changed = glass_slider(ui, "Mutation", &mut self.breed_strength, 0.08, 0.55, 2, "", t);
+                            if changed {
+                                self.regenerate_breed_gallery();
+                            }
+                            ui.label("")
+                        });
+                    });
+                });
+                ui.add_space(10.0);
+
+                let avail_w = ui.available_width().max(540.0);
+                let avail_h = ui.available_height().max(420.0);
+                let card_w = (avail_w - 24.0) / 3.0;
+                let card_h = ((avail_h - 24.0) / 3.0).clamp(138.0, 210.0);
+
+                egui::Grid::new("qw_breed_grid").num_columns(3).spacing([12.0, 12.0]).show(ui, |ui| {
+                    for i in 0..self.breed_variants.len().min(9) {
+                        let vp = &self.breed_variants[i];
+                        let key = format!("breed::{}_{i}", self.breed_gen);
+                        let thumb_id = self.thumbs.get_or_request_project(&key, vp, 192);
+
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                        let p = ui.painter();
+                        let bg = if t.is_dark {
+                            if resp.hovered() { Color32::from_rgba_unmultiplied(28, 36, 52, 185) } else { Color32::from_rgba_unmultiplied(14, 18, 26, 150) }
+                        } else if resp.hovered() {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 225)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 165)
+                        };
+                        p.rect_filled(r, CornerRadius::same(16), bg);
+                        p.rect_stroke(r, CornerRadius::same(16), Stroke::new(1.0_f32, if resp.hovered() || i == 0 { t.accent } else { soft_border(t) }), StrokeKind::Inside);
+
+                        let img_s = (card_h - 20.0).min(card_w * 0.48);
+                        let img_r = Rect::from_min_size(Pos2::new(r.left() + 10.0, r.top() + 10.0), Vec2::splat(img_s));
+                        p.rect_filled(img_r, CornerRadius::same(12), Color32::from_rgb(16, 20, 28));
+                        if let Some(tid) = thumb_id {
+                            p.image(tid, img_r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        } else {
+                            p.text(img_r.center(), Align2::CENTER_CENTER, "Rendering...", FontId::proportional(11.0), t.muted);
+                        }
+
+                        let tx = img_r.right() + 12.0;
+                        p.text(Pos2::new(tx, r.top() + 24.0), Align2::LEFT_CENTER, &vp.name, semibold_font(13.5), t.fg);
+                        p.text(Pos2::new(tx, r.top() + 44.0), Align2::LEFT_CENTER, format!("Seed #{}", vp.general.seed), FontId::monospace(11.5), t.accent_text);
+                        p.text(
+                            Pos2::new(tx, r.top() + 64.0),
+                            Align2::LEFT_CENTER,
+                            format!("Scale {:.0}%", vp.general.global_tree_scale),
+                            FontId::proportional(11.5),
+                            t.muted,
+                        );
+
+                        // Evolve button inside bottom-right of card
+                        let evo_r = Rect::from_min_size(Pos2::new(tx, r.bottom() - 36.0), Vec2::new((r.right() - tx - 12.0).max(68.0), 26.0));
+                        let evo_resp = ui.interact(evo_r, Id::new(("qw_breed_evo", i)), Sense::click());
+                        p.rect_filled(evo_r, CornerRadius::same(13), if evo_resp.hovered() { t.accent } else { soft_fill(t, 24, 195) });
+                        p.text(evo_r.center(), Align2::CENTER_CENTER, "Evolve →", semibold_font(11.5), if evo_resp.hovered() { t.on_accent } else { t.fg });
+                        if evo_resp.clicked() {
+                            evolve_idx = Some(i);
+                        } else if resp.clicked() {
+                            adopt_idx = Some(i);
+                        }
+
+                        if i % 3 == 2 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+
+        if let Some(i) = evolve_idx {
+            if let Some(chosen) = self.breed_variants.get(i).cloned() {
+                self.session.project = chosen;
+                self.session.mark_dirty();
+                self.sync_after_edit(false);
+                self.regenerate_breed_gallery();
+                self.status_notice = format!("Evolved generation #{} from {}", self.breed_gen, self.session.project.name);
+            }
+        } else if let Some(i) = adopt_idx {
+            if let Some(chosen) = self.breed_variants.get(i).cloned() {
+                self.session.project = chosen;
+                self.session.mark_dirty();
+                self.sync_after_edit(true);
+                self.route = StudioRoute::Viewport;
+                self.status_notice = format!("Adopted {}", self.session.project.name);
+            }
+        }
     }
 
     fn draw_samples_page(&mut self, ctx: &egui::Context, glass: &mut GlassQueue, content_rect: Rect) {
@@ -1006,6 +1757,7 @@ impl NyadesTreeLiquidApp {
         let inner = content_rect.shrink2(Vec2::new(18.0, 16.0));
 
         let mut load_target: Option<String> = None;
+        let cache_dir = self.session.sample_cache_dir.clone();
         egui::Area::new(Id::new("qw_samples_area"))
             .fixed_pos(inner.min)
             .order(Order::Middle)
@@ -1054,8 +1806,8 @@ impl NyadesTreeLiquidApp {
                 let q = self.sample_filter.to_ascii_lowercase();
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let avail_w = ui.available_width().max(520.0);
-                    let cols = ((avail_w / 248.0).floor() as usize).max(2);
-                    let card_w = ((avail_w - (cols as f32 - 1.0) * 10.0 - 10.0) / cols as f32).max(200.0);
+                    let cols = ((avail_w / 268.0).floor() as usize).max(2);
+                    let card_w = ((avail_w - (cols as f32 - 1.0) * 10.0 - 10.0) / cols as f32).max(220.0);
                     egui::Grid::new("qw_samples_grid").num_columns(cols).spacing([10.0, 10.0]).show(ui, |ui| {
                         let mut shown = 0usize;
                         for entry in &self.sample_entries {
@@ -1072,16 +1824,12 @@ impl NyadesTreeLiquidApp {
                                 continue;
                             }
 
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, 72.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, 82.0), Sense::click());
                             let p = ui.painter();
                             let bg = if t.solid {
                                 t.raised
                             } else if t.is_dark {
-                                if resp.hovered() {
-                                    Color32::from_rgba_unmultiplied(28, 36, 50, 175)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(14, 18, 26, 138)
-                                }
+                                if resp.hovered() { Color32::from_rgba_unmultiplied(28, 36, 50, 175) } else { Color32::from_rgba_unmultiplied(14, 18, 26, 138) }
                             } else if resp.hovered() {
                                 Color32::from_rgba_unmultiplied(255, 255, 255, 215)
                             } else {
@@ -1090,13 +1838,21 @@ impl NyadesTreeLiquidApp {
                             p.rect_filled(r, CornerRadius::same(14), bg);
                             p.rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0_f32, if resp.hovered() { t.accent } else { soft_border(t) }), StrokeKind::Inside);
 
-                            p.text(Pos2::new(r.left() + 14.0, r.top() + 20.0), Align2::LEFT_CENTER, name, semibold_font(13.8), t.fg);
-                            p.text(Pos2::new(r.left() + 14.0, r.top() + 40.0), Align2::LEFT_CENTER, format!("{cat} · {tex_n} textures"), FontId::proportional(11.8), t.muted);
+                            // Real 3D cached thumbnail!
+                            let thumb_r = Rect::from_min_size(Pos2::new(r.left() + 9.0, r.top() + 9.0), Vec2::splat(64.0));
+                            p.rect_filled(thumb_r, CornerRadius::same(10), Color32::from_rgb(16, 20, 28));
+                            if let Some(tid) = self.thumbs.get_or_request_sample(std::path::Path::new(path), &cache_dir, 96) {
+                                p.image(tid, thumb_r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                            }
+
+                            let tx = thumb_r.right() + 12.0;
+                            p.text(Pos2::new(tx, r.top() + 22.0), Align2::LEFT_CENTER, name, semibold_font(13.5), t.fg);
+                            p.text(Pos2::new(tx, r.top() + 42.0), Align2::LEFT_CENTER, format!("{cat} · {tex_n} textures"), FontId::proportional(11.6), t.muted);
 
                             let bc = if exact { t.ok } else { t.warn };
-                            p.circle_filled(Pos2::new(r.left() + 18.0, r.bottom() - 14.0), 3.2, bc);
+                            p.circle_filled(Pos2::new(tx + 4.0, r.bottom() - 16.0), 3.2, bc);
                             p.text(
-                                Pos2::new(r.left() + 26.0, r.bottom() - 14.0),
+                                Pos2::new(tx + 12.0, r.bottom() - 16.0),
                                 Align2::LEFT_CENTER,
                                 if exact { "1:1 Exact cached" } else { "Procedural" },
                                 semibold_font(11.0),
@@ -1136,6 +1892,7 @@ impl NyadesTreeLiquidApp {
         glass.push(content_rect, 18.0, GlassCorner::Squircle, GlassKind::Card, u32_to_f32(t.panel_u32), 0.46, 0.0, 0.0, 0.0);
         let inner = content_rect.shrink2(Vec2::new(18.0, 16.0));
         let mut picked: Option<&'static str> = None;
+        let mut biome_export: Option<&'static str> = None;
 
         egui::Area::new(Id::new("qw_presets_area"))
             .fixed_pos(inner.min)
@@ -1143,35 +1900,81 @@ impl NyadesTreeLiquidApp {
             .show(ctx, |ui| {
                 ui.set_min_size(inner.size());
                 ui.set_max_size(inner.size());
-                ui.label(egui::RichText::new("Built-in procedural species presets (sub-millisecond generation)").font(semibold_font(15.0)).color(t.fg));
-                ui.add_space(12.0);
 
-                let avail_w = ui.available_width().max(520.0);
-                let cols = 3usize;
-                let cw = (avail_w - 20.0) / 3.0;
-                egui::Grid::new("qw_presets_grid").num_columns(cols).spacing([10.0, 10.0]).show(ui, |ui| {
-                    for (i, &name) in PRESET_NAMES.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(cw, 66.0), Sense::click());
-                        let p = ui.painter();
-                        p.rect_filled(r, CornerRadius::same(14), if resp.hovered() { soft_fill(t, 28, 210) } else { soft_fill(t, 12, 130) });
-                        p.rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0_f32, if resp.hovered() { t.accent } else { soft_border(t) }), StrokeKind::Inside);
-                        p.text(Pos2::new(r.left() + 16.0, r.top() + 24.0), Align2::LEFT_CENTER, name, semibold_font(14.5), t.fg);
-                        p.text(Pos2::new(r.left() + 16.0, r.top() + 44.0), Align2::LEFT_CENTER, "Live parametric preset · <1 ms", FontId::proportional(11.5), t.muted);
-                        if resp.clicked() {
-                            picked = Some(name);
-                        }
-                        if i % cols == cols - 1 {
-                            ui.end_row();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("24 Built-in Procedural Species (Zero External Assets)").font(semibold_font(15.0)).color(t.fg));
+                });
+                ui.add_space(6.0);
+
+                // 1-click Biome Pack strip
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Export Biome Pack:").size(12.0).color(t.muted));
+                    for &b in BIOME_NAMES {
+                        let nice = b.replace('_', " ");
+                        if glass_pill_button(ui, None, &nice, false, t, 88.0, 24.0).clicked() {
+                            biome_export = Some(b);
                         }
                     }
+                });
+                ui.add_space(10.0);
+
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let avail_w = ui.available_width().max(520.0);
+                    let cols = ((avail_w / 255.0).floor() as usize).max(2);
+                    let cw = ((avail_w - (cols as f32 - 1.0) * 10.0 - 8.0) / cols as f32).max(200.0);
+                    egui::Grid::new("qw_presets_grid").num_columns(cols).spacing([10.0, 10.0]).show(ui, |ui| {
+                        for (i, &name) in PRESET_NAMES.iter().enumerate() {
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(cw, 78.0), Sense::click());
+                            let p = ui.painter();
+                            let bg = if t.is_dark {
+                                if resp.hovered() { Color32::from_rgba_unmultiplied(28, 36, 52, 185) } else { Color32::from_rgba_unmultiplied(14, 18, 26, 140) }
+                            } else if resp.hovered() {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 215)
+                            } else {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 145)
+                            };
+                            p.rect_filled(r, CornerRadius::same(14), bg);
+                            p.rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0_f32, if resp.hovered() { t.accent } else { soft_border(t) }), StrokeKind::Inside);
+
+                            let thumb_r = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 8.0), Vec2::splat(62.0));
+                            p.rect_filled(thumb_r, CornerRadius::same(10), Color32::from_rgb(16, 20, 28));
+                            if let Ok(proj) = presets::build_preset(name) {
+                                let k = format!("pre::{name}");
+                                if let Some(tid) = self.thumbs.get_or_request_project(&k, &proj, 96) {
+                                    p.image(tid, thumb_r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                }
+                            }
+
+                            let tx = thumb_r.right() + 12.0;
+                            p.text(Pos2::new(tx, r.top() + 26.0), Align2::LEFT_CENTER, name.replace('_', " "), semibold_font(14.0), t.fg);
+                            p.text(Pos2::new(tx, r.top() + 48.0), Align2::LEFT_CENTER, "Procedural PBR · <1 ms", FontId::proportional(11.4), t.muted);
+                            if resp.clicked() {
+                                picked = Some(name);
+                            }
+                            if i % cols == cols - 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
                 });
             });
 
         if let Some(name) = picked {
             if self.session.load_preset(name).is_ok() {
                 self.sync_after_edit(true);
+                self.regenerate_breed_gallery();
                 self.route = StudioRoute::Viewport;
                 self.status_notice = format!("Loaded preset '{name}' in {} us", self.last_op_us);
+            }
+        }
+        if let Some(biome) = biome_export {
+            let out = Self::default_export_dir().join("biomes").join(biome);
+            match TreeSession::generate_biome_pack(biome, &out, "glb", false) {
+                Ok(m) => {
+                    let n = m.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+                    self.status_notice = format!("Exported {biome} biome ({n} GLB trees) to exports/biomes/{biome}");
+                }
+                Err(e) => self.status_notice = format!("Biome export failed: {e}"),
             }
         }
     }
@@ -1183,12 +1986,11 @@ impl NyadesTreeLiquidApp {
         let t = self.theme;
         let (mw, mh): (f32, f32) = match self.active_modal {
             ActiveModal::Appearance => (804.0, 568.0),
-            ActiveModal::ExportTools => (440.0, 396.0),
+            ActiveModal::ExportTools => (560.0, 568.0),
             ActiveModal::None => return,
         };
         let modal_rect = Rect::from_center_size(screen_rect.center(), Vec2::new(mw.min(screen_rect.width() - 40.0), mh.min(screen_rect.height() - 40.0)));
 
-        // GPU Live-Framebuffer Modal Refraction Pass on `Order::Foreground` (refracts the REAL live dashboard + 3D tree behind!)
         let modal_el = GlassElement::from_egui_rect(
             modal_rect,
             22.0,
@@ -1210,7 +2012,6 @@ impl NyadesTreeLiquidApp {
                 screen_rect,
             ));
 
-        // Modal Foreground Ink & Interactive Controls on `Order::Tooltip` (guaranteed above the modal glass pass!)
         let inner = modal_rect.shrink2(Vec2::new(22.0, 18.0));
         egui::Area::new(Id::new("qw_modal_content"))
             .fixed_pos(inner.min)
@@ -1243,35 +2044,106 @@ impl NyadesTreeLiquidApp {
                     }
                     ActiveModal::ExportTools => {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Export & studio tools").font(semibold_font(18.5)).color(t.fg));
+                            ui.label(egui::RichText::new("Export, baking & live bridges").font(semibold_font(18.5)).color(t.fg));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if glass_pill_button(ui, None, "Close", false, t, 64.0, 28.0).clicked() {
                                     self.active_modal = ActiveModal::None;
                                 }
                             });
                         });
-                        ui.add_space(10.0);
-                        section_micro_header(ui, "3D mesh export", t);
+                        ui.add_space(6.0);
+
+                        section_micro_header(ui, "Engine wind profile & export flags", t);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                            for (lbl, wp) in [
+                                ("Default", WindExportProfile::Default),
+                                ("Unity", WindExportProfile::UnityNature),
+                                ("Unreal", WindExportProfile::UnrealPivotPainter),
+                                ("VRChat", WindExportProfile::VrchatPoiyomi),
+                                ("Godot", WindExportProfile::GodotSpatial),
+                            ] {
+                                if glass_pill_button(ui, None, lbl, self.session.project.export.wind_profile == wp, t, 68.0, 24.0).clicked() {
+                                    self.session.project.export.wind_profile = wp;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            let w3 = (inner.width() - 16.0) / 3.0;
-                            if glass_primary_button(ui, None, "Export OBJ", t, w3, 34.0).clicked() {
-                                self.export_quick("obj");
+                            let e = &mut self.session.project.export;
+                            if glass_pill_button(ui, None, "Binary FBX 7.4", e.binary_fbx, t, 114.0, 24.0).clicked() { e.binary_fbx = !e.binary_fbx; }
+                            if glass_pill_button(ui, None, "Embed Textures", e.embed_textures, t, 114.0, 24.0).clicked() { e.embed_textures = !e.embed_textures; }
+                            if glass_pill_button(ui, None, "Lightmap UV2", e.generate_lightmap_uv2, t, 108.0, 24.0).clicked() { e.generate_lightmap_uv2 = !e.generate_lightmap_uv2; }
+                            if glass_pill_button(ui, None, "1-DC Atlas", e.pack_single_atlas, t, 88.0, 24.0).clicked() { e.pack_single_atlas = !e.pack_single_atlas; }
+                        });
+
+                        section_micro_header(ui, "3D mesh export (Save As)", t);
+                        ui.horizontal(|ui| {
+                            let w3 = (inner.width() - 12.0) / 3.0;
+                            if glass_primary_button(ui, None, "Binary FBX...", t, w3, 32.0).clicked() {
+                                self.export_quick("fbx", true);
                                 self.active_modal = ActiveModal::None;
                             }
-                            if glass_pill_button(ui, None, "Export FBX", false, t, w3, 34.0).clicked() {
-                                self.export_quick("fbx");
+                            if glass_pill_button(ui, None, "Embedded GLB...", false, t, w3, 32.0).clicked() {
+                                self.export_quick("glb", true);
                                 self.active_modal = ActiveModal::None;
                             }
-                            if glass_pill_button(ui, None, "Export GLB", false, t, w3, 34.0).clicked() {
-                                self.export_quick("glb");
+                            if glass_pill_button(ui, None, "OBJ + MTL...", false, t, w3, 32.0).clicked() {
+                                self.export_quick("obj", true);
                                 self.active_modal = ActiveModal::None;
                             }
                         });
-                        ui.add_space(6.0);
-                        section_micro_header(ui, "Generators & maps", t);
+
+                        section_micro_header(ui, "Baking, LODGroup & Inverse AI Fitting", t);
                         ui.horizontal_wrapped(|ui| {
                             let w2 = (inner.width() - 8.0) * 0.5;
-                            if glass_pill_button(ui, None, "Render To Texture PNG", false, t, w2, 32.0).clicked() {
+                            if glass_pill_button(ui, None, "Bake BVH Vertex AO", self.session.project.ao.baked, t, w2, 30.0).clicked() {
+                                let us = self.session.calculate_ao(Some(16), Some(68.0), Some(1.6));
+                                self.sync_after_edit(false);
+                                self.status_notice = format!("Baked BVH Vertex AO + Bent Normals in {:.1} ms", us as f64 / 1000.0);
+                            }
+                            if glass_pill_button(ui, None, "Single-File LODGroup FBX", false, t, w2, 30.0).clicked() {
+                                let out = Self::default_export_dir().join(format!("{}_LODGroup.fbx", self.session.project.name.replace(' ', "_")));
+                                match self.session.export_lod_group_to(&out, Some("fbx"), true) {
+                                    Ok(r) => self.status_notice = format!("Exported LODGroup FBX ({:.1} KB)", r.primary_bytes as f64 / 1024.0),
+                                    Err(e) => self.status_notice = format!("LODGroup error: {e}"),
+                                }
+                                self.active_modal = ActiveModal::None;
+                            }
+                            if glass_pill_button(ui, None, "Octahedral 8×8 Impostor", false, t, w2, 30.0).clicked() {
+                                let out = Self::default_export_dir().join("oct_imposter");
+                                match self.session.bake_octahedral_imposter(8, 96, &out) {
+                                    Ok(r) => self.status_notice = format!("Baked {}x{} Octahedral Impostor ({}px atlas)", r.grid_size, r.grid_size, r.atlas_px),
+                                    Err(e) => self.status_notice = format!("Octahedral error: {e}"),
+                                }
+                                self.active_modal = ActiveModal::None;
+                            }
+                            if glass_pill_button(ui, None, "Pack 1-Draw-Call Atlas + UV2", false, t, w2, 30.0).clicked() {
+                                let out = Self::default_export_dir().join("atlas");
+                                let uv2 = self.session.generate_lightmap_uv2();
+                                match self.session.pack_single_atlas(1024, &out, None) {
+                                    Ok(r) => {
+                                        self.mesh_arc = Arc::new(self.session.mesh.clone());
+                                        self.mesh_revision = self.mesh_revision.wrapping_add(1).max(1);
+                                        self.status_notice = format!("Packed {} -> 1 draw call ({uv2} UV2 tris)", r.draw_calls_before);
+                                    }
+                                    Err(e) => self.status_notice = format!("Atlas error: {e}"),
+                                }
+                                self.active_modal = ActiveModal::None;
+                            }
+                            if glass_pill_button(ui, None, "Fit From Silhouette Image...", false, t, w2, 30.0).clicked() {
+                                if let Some(img) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]).pick_file() {
+                                    match self.session.fit_to_silhouette_image(&img, 6.0, None, 144) {
+                                        Ok(rep) => {
+                                            self.sync_after_edit(true);
+                                            self.status_notice = format!("Fitted {} ({:.1}% IoU in {:.0} ms)", rep.best_species, rep.iou_score, rep.elapsed_ms);
+                                        }
+                                        Err(e) => self.status_notice = format!("Fit failed: {e}"),
+                                    }
+                                    self.active_modal = ActiveModal::None;
+                                }
+                            }
+                            if glass_pill_button(ui, None, "Render To Texture PNG", false, t, w2, 30.0).clicked() {
                                 let out_dir = Self::default_export_dir();
                                 let _ = std::fs::create_dir_all(&out_dir);
                                 let safe = self.session.project.name.replace([' ', '/', '\\', ':', '(', ')'], "_");
@@ -1282,50 +2154,47 @@ impl NyadesTreeLiquidApp {
                                 }
                                 self.active_modal = ActiveModal::None;
                             }
-                            if glass_pill_button(ui, None, "Bake Vertex AO", self.session.project.ao.baked, t, w2, 32.0).clicked() {
-                                let us = self.session.calculate_ao(Some(16), Some(68.0), Some(1.5));
-                                self.sync_after_edit(false);
-                                self.status_notice = format!("Baked Vertex AO in {us} us");
-                            }
-                            if glass_pill_button(ui, None, "Generate LOD0..LOD3", false, t, w2, 32.0).clicked() {
-                                let out_dir = Self::default_export_dir().join("lods");
-                                let _ = std::fs::create_dir_all(&out_dir);
-                                let lods = generate_lods(&self.session.project);
-                                let safe = self.session.project.name.replace([' ', '/', '\\', ':', '(', ')'], "_");
-                                for (tag, m) in &lods {
-                                    let _ = tree_core::export::export_mesh(m, &self.session.project.export, &out_dir.join(format!("{safe}_{tag}.obj")), Some("obj"));
+                        });
+
+                        section_micro_header(ui, "Direct ecosystem bridges & project", t);
+                        ui.horizontal(|ui| {
+                            let w4 = (inner.width() - 18.0) / 4.0;
+                            if glass_pill_button(ui, None, "→ Blender", false, t, w4, 30.0).clicked() {
+                                let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.glb");
+                                if self.session.export_to(&tmp, Some("glb")).is_ok() {
+                                    match tree_core::live_sync::push_glb_to_blender(&tmp, &self.session.project.name) {
+                                        Ok(_) => self.status_notice = "Sent GLB directly to Blender :9876".into(),
+                                        Err(e) => self.status_notice = e,
+                                    }
                                 }
-                                self.status_notice = format!("Exported {} LODs", lods.len());
                                 self.active_modal = ActiveModal::None;
                             }
-                            if glass_pill_button(ui, None, "Generate Imposter", false, t, w2, 32.0).clicked() {
-                                let out_dir = Self::default_export_dir().join("imposter");
-                                let _ = std::fs::create_dir_all(&out_dir);
-                                let safe = self.session.project.name.replace([' ', '/', '\\', ':', '(', ')'], "_");
-                                let tex_p = out_dir.join(format!("{safe}_imposter.png"));
-                                let _ = self.session.render_to_file(&tex_p, &RenderOptions { width: 512, height: 512, camera: CameraPreset::Front, ..RenderOptions::default() });
-                                let imp = build_imposter_mesh(&self.session.mesh, &self.session.project.imposter, Some(tex_p.to_string_lossy().into_owned()));
-                                let _ = tree_core::export::export_mesh(&imp, &self.session.project.export, &out_dir.join(format!("{safe}_imposter.obj")), Some("obj"));
-                                self.status_notice = "Generated cross-plane Imposter".into();
+                            if glass_pill_button(ui, None, "→ Unity", false, t, w4, 30.0).clicked() {
+                                let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.fbx");
+                                if self.session.export_to(&tmp, Some("fbx")).is_ok() {
+                                    match tree_core::live_sync::ping_unity_mcp_import(&tmp) {
+                                        Ok(m) => self.status_notice = m,
+                                        Err(e) => self.status_notice = e,
+                                    }
+                                }
                                 self.active_modal = ActiveModal::None;
                             }
-                            if glass_pill_button(ui, None, "Save .ntree.json", false, t, inner.width(), 30.0).clicked() {
-                                let out_dir = Self::default_export_dir();
-                                let _ = std::fs::create_dir_all(&out_dir);
-                                let safe = self.session.project.name.replace([' ', '/', '\\', ':', '(', ')'], "_");
-                                let p = out_dir.join(format!("{safe}.ntree.json"));
-                                if save_project_json(&self.session.project, &p).is_ok() {
-                                    self.status_notice = format!("Saved {}", p.file_name().unwrap().to_string_lossy());
-                                }
+                            if glass_pill_button(ui, None, "Open...", false, t, w4, 30.0).clicked() {
+                                self.open_file_dialog();
+                                self.active_modal = ActiveModal::None;
+                            }
+                            if glass_pill_button(ui, None, "Save...", false, t, w4, 30.0).clicked() {
+                                self.save_project_dialog();
                                 self.active_modal = ActiveModal::None;
                             }
                         });
 
-                        ui.add_space(6.0);
                         section_micro_header(ui, "Studio sun lighting", t);
                         let l = &mut self.session.project.lighting;
                         glass_slider(ui, "Sun Azimuth", &mut l.sun_azimuth_deg, 0.0, 360.0, 0, "°", t);
                         glass_slider(ui, "Sun Elevation", &mut l.sun_elevation_deg, 5.0, 88.0, 0, "°", t);
+                        let _ = build_imposter_mesh;
+                        let _ = generate_lods;
                     }
                     ActiveModal::None => {}
                 }
@@ -1339,16 +2208,39 @@ impl eframe::App for NyadesTreeLiquidApp {
             apply_win32_dwm_chrome(frame, self.theme);
             self.dwm_dirty = false;
         }
+
+        // Poll Live MCP <-> GUI Hot-Sync Inbox
+        let live_incoming = self
+            .live_sync
+            .as_ref()
+            .and_then(|srv| srv.poll_project().map(|p| (p, srv.update_count())));
+        if let Some((incoming, cnt)) = live_incoming {
+            self.session.project = incoming;
+            self.session.mark_dirty();
+            self.sync_after_edit(false);
+            self.last_live_updates = cnt;
+            self.status_notice = format!("Live MCP sync #{}: {}", self.last_live_updates, self.session.project.name);
+            ctx.request_repaint();
+        }
+        if self.live_sync.is_some() {
+            // Light 6 Hz heartbeat poll so live MCP updates appear immediately even while window is idle
+            ctx.request_repaint_after(std::time::Duration::from_millis(180));
+        }
+
+        // Poll async 3D thumbnails & GPU texture decode completions
+        if self.thumbs.poll(ctx) || self.thumbs.has_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+        }
+        if let Ok(r) = self.gl_renderer.lock() {
+            if r.has_pending_textures() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(32));
+            }
+        }
         if self.wind_enabled {
             ctx.request_repaint();
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.active_modal != ActiveModal::None {
-                self.active_modal = ActiveModal::None;
-            } else if self.route != StudioRoute::Viewport {
-                self.route = StudioRoute::Viewport;
-            }
-        }
+
+        self.handle_shortcuts(ctx);
 
         let screen = ctx.screen_rect();
         let pad = 12.0;
@@ -1387,7 +2279,6 @@ impl eframe::App for NyadesTreeLiquidApp {
             .unwrap_or([-999.0, -999.0]);
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
 
-        // 1) Paint full-window GPU Ambient Aurora + 3D Tree + Optical Liquid Glass Pass on Background Layer
         let bg_params = GlassFrameParams {
             theme: self.theme,
             camera: self.camera.clone(),
@@ -1395,12 +2286,20 @@ impl eframe::App for NyadesTreeLiquidApp {
             lighting: self.session.project.lighting.clone(),
             show_3d_scene: self.route == StudioRoute::Viewport,
             show_grid: self.show_grid,
+            show_shadows: self.show_shadows,
+            show_human_scale: self.show_human_scale,
+            show_grove: self.show_grove,
+            split_enabled: self.split_enabled,
+            split_x_frac: self.split_x_frac,
+            split_right_mode: self.split_right_mode,
             wind_enabled: self.wind_enabled,
             time_sec: self.start_time.elapsed().as_secs_f32(),
             pointer_logical: pointer,
             window_focused: focused,
-            stage_rect_logical: [stage_rect.left(), stage_rect.top() + 40.0, stage_rect.width(), (stage_rect.height() - 80.0).max(100.0)],
+            stage_rect_logical: [stage_rect.left(), stage_rect.top() + 72.0, stage_rect.width(), (stage_rect.height() - 112.0).max(100.0)],
             elements: self.prev_glass_elements.clone(),
+            obstacles: self.session.project.space_colonization.obstacles.clone(),
+            draw_stroke_preview: self.active_draw_stroke.clone(),
         };
         ctx.layer_painter(LayerId::new(Order::Background, Id::new("qw_glass_bg")))
             .add(make_bg_glass_callback(
@@ -1411,15 +2310,17 @@ impl eframe::App for NyadesTreeLiquidApp {
                 screen,
             ));
 
-        // 2) Draw crisp straight-alpha foreground UI and record exact GlassElement geometry for GPU pass
         let mut glass_q = GlassQueue::default();
         self.draw_sidebar(ctx, &mut glass_q, sidebar_rect);
         self.draw_floating_header(ctx, &mut glass_q, header_rect);
 
         match self.route {
             StudioRoute::Viewport => {
-                self.draw_viewport_stage(ctx, &mut glass_q, stage_rect);
+                self.draw_viewport_stage(ctx, &mut glass_q, stage_rect, screen);
                 self.draw_inspector_card(ctx, &mut glass_q, inspector_rect);
+            }
+            StudioRoute::Breed => {
+                self.draw_breed_page(ctx, &mut glass_q, full_content_rect);
             }
             StudioRoute::Samples => {
                 self.draw_samples_page(ctx, &mut glass_q, full_content_rect);
@@ -1429,7 +2330,6 @@ impl eframe::App for NyadesTreeLiquidApp {
             }
         }
 
-        // Synchronize glass rects for next pass (triggers 1 clean repaint only if geometry changed -> 0% idle CPU!)
         let changed_geom = self.prev_glass_elements.len() != glass_q.elements.len()
             || self.prev_glass_elements.iter().zip(glass_q.elements.iter()).any(|(a, b)| {
                 (a.rect[0] - b.rect[0]).abs() > 0.5
@@ -1444,7 +2344,6 @@ impl eframe::App for NyadesTreeLiquidApp {
             ctx.request_repaint();
         }
 
-        // 3) Elevated Modal Sheet with LIVE Framebuffer Liquid Glass Refraction
         self.draw_elevated_modal(ctx, screen, pointer, focused);
     }
 }

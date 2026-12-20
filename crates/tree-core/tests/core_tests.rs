@@ -165,3 +165,117 @@ fn test_ao_lod_imposter_exports_and_rtt_and_binary_cache() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_v05_procedural_pbr_textures_and_embedded_glb_binary_fbx() {
+    let tmp = std::env::temp_dir().join("nyades_tree_v05_export_tests");
+    let _ = std::fs::create_dir_all(&tmp);
+
+    // Every built-in procedural bark & leaf URI produces valid Diffuse/Normal/Roughness/Translucency maps
+    for &uri in tree_core::proc_tex::PROC_BARK_URIS
+        .iter()
+        .chain(tree_core::proc_tex::PROC_LEAF_URIS.iter())
+    {
+        let set = tree_core::proc_tex::get_or_synthesize_set(uri).expect(uri);
+        assert_eq!(set.diffuse.dimensions(), (256, 256));
+        assert_eq!(set.normal.dimensions(), (256, 256));
+        assert_eq!(set.roughness.dimensions(), (256, 256));
+    }
+
+    let mut sess = TreeSession::new();
+    sess.load_preset("sakura").unwrap();
+    sess.project.export.binary_fbx = true;
+    sess.project.export.embed_textures = true;
+    sess.project.export.generate_lightmap_uv2 = true;
+    sess.project.export.wind_profile = WindExportProfile::VrchatPoiyomi;
+
+    // Binary FBX 7.4 must begin with authentic Kaydara FBX Binary header!
+    let fbx_p = tmp.join("sakura_bin.fbx");
+    let fbx_rep = sess.export_to(&fbx_p, Some("fbx")).unwrap();
+    let fbx_bytes = std::fs::read(&fbx_p).unwrap();
+    assert!(fbx_bytes.starts_with(b"Kaydara FBX Binary  \x00\x1a\x00"), "Invalid Binary FBX header");
+    assert!(fbx_rep.primary_bytes > 4000);
+
+    // Embedded GLB must contain embedded PNG images + TEXCOORD_1
+    let glb_p = tmp.join("sakura_embedded.glb");
+    let glb_rep = sess.export_to(&glb_p, Some("glb")).unwrap();
+    let glb_bytes = std::fs::read(&glb_p).unwrap();
+    assert!(glb_bytes.starts_with(b"glTF"));
+    let json_len = u32::from_le_bytes(glb_bytes[12..16].try_into().unwrap()) as usize;
+    let gltf_json: serde_json::Value = serde_json::from_slice(&glb_bytes[20..20 + json_len]).unwrap();
+    assert!(gltf_json["images"].as_array().map(|a| !a.is_empty()).unwrap_or(false), "Expected embedded PNG images in GLB");
+    assert!(glb_rep.primary_bytes > 10_000);
+
+    // Single-file LODGroup Binary FBX
+    let lod_p = tmp.join("sakura_lodgroup.fbx");
+    let lod_rep = sess.export_lod_group_to(&lod_p, Some("fbx"), true).unwrap();
+    assert!(lod_rep.primary_bytes > 4000);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_v05_bvh_ao_atlas_uv2_octahedral_space_col_and_inverse_fit() {
+    let tmp = std::env::temp_dir().join("nyades_tree_v05_botany_tests");
+    let _ = std::fs::create_dir_all(&tmp);
+
+    // 1. Space Colonization + Obstacles + Macro Age/Season/Snow
+    let mut sess = TreeSession::new();
+    sess.load_preset("bonsai").unwrap();
+    sess.project.macro_env.age = 0.80;
+    sess.project.macro_env.season = 0.72;
+    sess.project.macro_env.snow_amount = 0.55;
+    sess.project.space_colonization.obstacles.push(ObstacleBox {
+        name: "TestWall".into(),
+        center: [0.5, 0.7, 0.0],
+        half_extents: [0.15, 0.6, 0.5],
+        repel_strength: 1.5,
+    });
+    sess.force_rebuild();
+    assert!(sess.mesh.stats.total_triangles > 100);
+
+    // 2. BVH Ray-traced Vertex AO + Bent Normals
+    let _us = sess.calculate_ao(Some(8), Some(75.0), Some(1.2));
+    assert!(sess.mesh.submeshes.iter().all(|s| s.bent_normals.len() == s.vertices.len()));
+
+    // 3. Lightmap UV2 + 1-Draw-Call Single PBR Atlas + Budget Report
+    let uv2_tris = sess.generate_lightmap_uv2();
+    assert_eq!(uv2_tris, sess.mesh.stats.total_triangles);
+    let atlas_rep = sess.pack_single_atlas(512, &tmp, Some("bonsai")).unwrap();
+    assert_eq!(atlas_rep.draw_calls_after, 1);
+    let budget = sess.budget_report(Some(BudgetTarget::PcVrchat));
+    assert_eq!(budget.draw_calls, 1);
+
+    // 4. Arbitrary Mesh Decimation LODs
+    let mesh_lods = tree_core::lod::generate_lods_from_mesh(&sess.mesh, 3);
+    assert_eq!(mesh_lods.len(), 4);
+    assert!(mesh_lods[3].1.stats.total_triangles < mesh_lods[0].1.stats.total_triangles);
+
+    // 5. Octahedral 4x4 Impostor Atlas Baker (fast test grid)
+    let oct = sess.bake_octahedral_imposter(4, 32, &tmp).unwrap();
+    assert_eq!(oct.atlas_px, 128);
+    assert!(std::path::Path::new(&oct.albedo_path).is_file());
+    assert!(std::path::Path::new(&oct.normal_path).is_file());
+    assert!(std::path::Path::new(&oct.depth_path).is_file());
+
+    // 6. Sub-second Inverse Procedural Silhouette Fitting
+    let desc = tree_core::fit::SilhouetteDescriptor {
+        species_hint: Some("spruce".into()),
+        target_height_m: 4.0,
+        canopy_aspect: 0.48,
+        canopy_start_frac: 0.22,
+        trunk_lean_deg: 2.0,
+        density: 1.0,
+    };
+    let fit_rep = sess.fit_to_descriptor(&desc, 48);
+    assert!(fit_rep.iou_score > 20.0, "Expected meaningful silhouette IoU, got {}", fit_rep.iou_score);
+    assert!((fit_rep.height_m - 4.0).abs() < 1.2);
+
+    // 7. Breed 3x3 Mutations + Biome Pack
+    let variants = tree_core::fit::breed_mutations(&sess.project, 9, 0.25, 1);
+    assert_eq!(variants.len(), 9);
+    let biome = TreeSession::generate_biome_pack("japanese_garden", &tmp.join("jp_biome"), "glb", false).unwrap();
+    assert!(biome["count"].as_u64().unwrap_or(0) >= 5);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

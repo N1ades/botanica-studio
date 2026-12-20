@@ -8,17 +8,19 @@
 //!   - Pass 4: Live-framebuffer modal refraction pass (`glCopyTexSubImage2D` -> 5-level blur -> `GlassKind::Modal`)
 //!             so the Appearance Studio modal refracts and prism-disperses the actual rendered dashboard behind it!
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{mpsc, Arc, Mutex};
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use glow::HasContext;
 use tree_core::mesh::{BoundingBox, TreeMesh, Vertex};
-use tree_core::params::{LightingSettings, MaterialMode};
+use tree_core::params::{LightingSettings, MaterialMode, ObstacleBox};
+use tree_core::proc_tex;
 use tree_core::render::CameraPreset;
 
 use crate::theme::{u32_to_f32, ResolvedTheme};
+
+const SHADOW_MAP_SIZE: i32 = 1536;
 
 pub const MAX_GLASS_ELEMENTS: usize = 64;
 
@@ -159,6 +161,31 @@ impl OrbitCamera {
         let up = right.cross(forward).normalize_or(Vec3::Y);
         self.target += (-right * dx_px + up * dy_px) * scale;
     }
+
+    /// Compute the exact shifted world-space ViewProjection matrix matching the centered 3D stage.
+    pub fn stage_view_proj(&self, logical_w: f32, logical_h: f32, stage_rect: [f32; 4]) -> (Mat4, Vec3) {
+        let aspect = (logical_w / logical_h.max(1.0)).max(0.1);
+        let (vp, eye) = self.view_proj(aspect);
+        let stage_cx = stage_rect[0] + stage_rect[2] * 0.5;
+        let stage_cy = stage_rect[1] + stage_rect[3] * 0.5;
+        let ndc_dx = (stage_cx / logical_w.max(1.0)) * 2.0 - 1.0;
+        let ndc_dy = 1.0 - (stage_cy / logical_h.max(1.0)) * 2.0;
+        (Mat4::from_translation(Vec3::new(ndc_dx, ndc_dy, 0.0)) * vp, eye)
+    }
+
+    /// Unproject a logical cursor point `(x, y)` into a world-space ray `(origin, unit_dir)`.
+    pub fn screen_ray(&self, pos_logical: [f32; 2], logical_w: f32, logical_h: f32, stage_rect: [f32; 4]) -> (Vec3, Vec3) {
+        let (vp, eye) = self.stage_view_proj(logical_w, logical_h, stage_rect);
+        let inv_vp = vp.inverse();
+        let ndc_x = (pos_logical[0] / logical_w.max(1.0)) * 2.0 - 1.0;
+        let ndc_y = 1.0 - (pos_logical[1] / logical_h.max(1.0)) * 2.0;
+        let near_h = inv_vp * Vec4::new(ndc_x, ndc_y, -1.0, 1.0);
+        let far_h = inv_vp * Vec4::new(ndc_x, ndc_y, 1.0, 1.0);
+        let near_p = if near_h.w.abs() > 1e-6 { near_h.truncate() / near_h.w } else { eye };
+        let far_p = if far_h.w.abs() > 1e-6 { far_h.truncate() / far_h.w } else { self.target };
+        let dir = (far_p - near_p).normalize_or(Vec3::NEG_Z);
+        (eye, dir)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +196,12 @@ pub struct GlassFrameParams {
     pub lighting: LightingSettings,
     pub show_3d_scene: bool,
     pub show_grid: bool,
+    pub show_shadows: bool,
+    pub show_human_scale: bool,
+    pub show_grove: bool,
+    pub split_enabled: bool,
+    pub split_x_frac: f32,
+    pub split_right_mode: MaterialMode,
     pub wind_enabled: bool,
     pub time_sec: f32,
     pub pointer_logical: [f32; 2],
@@ -176,6 +209,8 @@ pub struct GlassFrameParams {
     /// Logical rect of the open 3D stage between sidebar and inspector so the tree frames centered there.
     pub stage_rect_logical: [f32; 4],
     pub elements: Vec<GlassElement>,
+    pub obstacles: Vec<ObstacleBox>,
+    pub draw_stroke_preview: Vec<[f32; 3]>,
 }
 
 struct GpuSubMesh {
@@ -184,9 +219,17 @@ struct GpuSubMesh {
     ebo: glow::Buffer,
     index_count: i32,
     base_color: [f32; 3],
-    tex_path: Option<String>,
+    tex_diffuse: Option<String>,
+    tex_normal: Option<String>,
+    tex_roughness: Option<String>,
+    tex_translucency: Option<String>,
     alpha_test: bool,
     double_sided: bool,
+}
+
+struct DecodedTexJob {
+    key: String,
+    rgba: Option<(u32, u32, Vec<u8>)>,
 }
 
 struct PyramidTarget {
@@ -203,6 +246,8 @@ pub struct LiquidGlassRenderer {
     downsample_prog: glow::Program,
     glass_prog: glow::Program,
     tree_prog: glow::Program,
+    shadow_prog: glow::Program,
+    ground_prog: glow::Program,
     line_prog: glow::Program,
 
     grid_vao: glow::VertexArray,
@@ -210,9 +255,26 @@ pub struct LiquidGlassRenderer {
     grid_vert_count: i32,
     grid_is_dark: bool,
 
+    overlay_vao: glow::VertexArray,
+    overlay_vbo: glow::Buffer,
+
+    ground_vao: glow::VertexArray,
+    _ground_vbo: glow::Buffer,
+
+    shadow_fbo: glow::Framebuffer,
+    shadow_tex: glow::Texture,
+
     white_tex: glow::Texture,
+    flat_normal_tex: glow::Texture,
+    default_rough_tex: glow::Texture,
+    default_trans_tex: glow::Texture,
     textures: HashMap<String, Option<glow::Texture>>,
+    pending_tex: HashSet<String>,
+    tex_req_tx: mpsc::Sender<String>,
+    tex_done_rx: mpsc::Receiver<DecodedTexJob>,
+
     submeshes: Vec<GpuSubMesh>,
+    mesh_bbox: BoundingBox,
     uploaded_revision: u64,
 
     scene_target: Option<PyramidTarget>,
@@ -835,6 +897,8 @@ layout(location = 3) in vec4 a_color;
 layout(location = 4) in vec4 a_wind;
 
 uniform mat4 u_vp;
+uniform mat4 u_model;
+uniform mat4 u_light_vp;
 uniform float u_time;
 uniform float u_wind_amp;
 
@@ -843,6 +907,7 @@ out vec3 v_norm;
 out vec2 v_uv;
 out vec4 v_color;
 out vec4 v_wind;
+out vec4 v_shadow_pos;
 
 void main() {
     vec3 p = a_pos;
@@ -854,12 +919,14 @@ void main() {
         p.x += sway + flutter;
         p.z += gust + flutter * 0.6;
     }
-    v_world_pos = p;
-    v_norm = normalize(a_norm);
+    vec4 wp = u_model * vec4(p, 1.0);
+    v_world_pos = wp.xyz;
+    v_norm = normalize(mat3(u_model) * a_norm);
     v_uv = a_uv;
     v_color = a_color;
     v_wind = a_wind;
-    gl_Position = u_vp * vec4(p, 1.0);
+    v_shadow_pos = u_light_vp * wp;
+    gl_Position = u_vp * wp;
 }
 "#;
 
@@ -869,11 +936,23 @@ in vec3 v_norm;
 in vec2 v_uv;
 in vec4 v_color;
 in vec4 v_wind;
+in vec4 v_shadow_pos;
 
 uniform sampler2D u_tex;
+uniform sampler2D u_normal_tex;
+uniform sampler2D u_rough_tex;
+uniform sampler2D u_trans_tex;
+uniform sampler2D u_shadow_map;
+
 uniform vec3 u_base_color;
 uniform int u_alpha_test;
+uniform int u_has_normal;
+uniform int u_shadows_on;
 uniform int u_mode;
+uniform int u_split_on;
+uniform float u_split_x_px;
+uniform int u_mode_right;
+
 uniform vec3 u_sun_dir;
 uniform vec3 u_sun_color;
 uniform vec3 u_ambient_color;
@@ -881,6 +960,50 @@ uniform vec3 u_eye;
 uniform int u_wire_override;
 
 out vec4 frag_color;
+
+float sample_shadow_pcf(vec4 sp, float ndl) {
+    if (u_shadows_on == 0) return 1.0;
+    vec3 proj = sp.xyz / max(sp.w, 1e-4) * 0.5 + 0.5;
+    if (proj.z > 0.999 || proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99) return 1.0;
+    float bias = max(0.0022 * (1.0 - ndl), 0.0008);
+    vec2 texel = 1.0 / vec2(textureSize(u_shadow_map, 0));
+    float vis = 0.0;
+    vec2 offs[9] = vec2[9](
+        vec2(-1.0, -1.0), vec2(0.0, -1.0), vec2(1.0, -1.0),
+        vec2(-1.0,  0.0), vec2(0.0,  0.0), vec2(1.0,  0.0),
+        vec2(-1.0,  1.0), vec2(0.0,  1.0), vec2(1.0,  1.0)
+    );
+    for (int i = 0; i < 9; i++) {
+        float d = texture(u_shadow_map, proj.xy + offs[i] * texel * 1.35).r;
+        vis += (proj.z - bias <= d) ? 1.0 : 0.22;
+    }
+    return vis / 9.0;
+}
+
+vec3 perturb_normal(vec3 N, vec3 pos, vec2 uv) {
+    if (u_has_normal == 0) return N;
+    vec3 nm = texture(u_normal_tex, uv).xyz * 2.0 - 1.0;
+    vec3 dp1 = dFdx(pos);
+    vec3 dp2 = dFdy(pos);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-6);
+    mat3 tbn = mat3(T * invmax, B * invmax, N);
+    return normalize(tbn * normalize(vec3(nm.xy * 0.85, max(nm.z, 0.2))));
+}
+
+vec3 aces_tonemap(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
 
 void main() {
     vec4 tex = texture(u_tex, v_uv);
@@ -892,26 +1015,140 @@ void main() {
         return;
     }
 
-    vec3 N = normalize(v_norm);
-    if (!gl_FrontFacing) N = -N;
+    int eff_mode = u_mode;
+    if (u_split_on != 0 && gl_FragCoord.x > u_split_x_px) {
+        eff_mode = u_mode_right;
+    }
+
+    vec3 Ng = normalize(v_norm);
+    if (!gl_FrontFacing) Ng = -Ng;
+    vec3 N = perturb_normal(Ng, v_world_pos, v_uv);
     vec3 L = normalize(u_sun_dir);
     vec3 V = normalize(u_eye - v_world_pos);
+    vec3 H = normalize(L + V);
     float ndl = max(dot(N, L), 0.0);
-    float wrap = max((dot(N, L) + 0.35) / 1.35, 0.0);
+    float wrap = max((dot(N, L) + 0.42) / 1.42, 0.0);
     float hemi = 0.5 + 0.5 * N.y;
-    vec3 sky_amb = mix(u_ambient_color * 0.72, u_ambient_color * 1.25 + vec3(0.10, 0.13, 0.17), hemi);
-    float ao = clamp(v_wind.a, 0.22, 1.0);
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.14;
+    vec3 sky_amb = mix(u_ambient_color * 0.68, u_ambient_color * 1.28 + vec3(0.09, 0.13, 0.19), hemi);
+    float ao = clamp(v_wind.a, 0.18, 1.0);
 
-    if (u_mode == 2) { frag_color = vec4(v_wind.x, v_wind.y, v_wind.z, 1.0); return; }
-    if (u_mode == 4) { frag_color = vec4(N * 0.5 + 0.5, 1.0); return; }
-    if (u_mode == 5) { frag_color = vec4(vec3(ao), 1.0); return; }
+    if (eff_mode == 2) { frag_color = vec4(v_wind.x, v_wind.y, v_wind.z, 1.0); return; }
+    if (eff_mode == 4) { frag_color = vec4(N * 0.5 + 0.5, 1.0); return; }
+    if (eff_mode == 5) { frag_color = vec4(vec3(ao), 1.0); return; }
+    if (eff_mode == 6) {
+        vec2 c = floor(v_uv * 10.0);
+        float chk = mod(c.x + c.y, 2.0);
+        vec3 uvc = mix(vec3(0.16, 0.22, 0.30), vec3(0.86, 0.90, 0.96), chk);
+        uvc = mix(uvc, vec3(fract(v_uv.x), fract(v_uv.y), 0.35), 0.35);
+        frag_color = vec4(uvc * (0.55 + 0.45 * ndl), 1.0);
+        return;
+    }
 
-    vec3 albedo = (u_mode == 0) ? (u_base_color * v_color.rgb) : (tex.rgb * u_base_color * v_color.rgb);
-    float diff = (u_alpha_test != 0) ? wrap : ndl;
-    vec3 lit = albedo * (sky_amb + u_sun_color * diff * 1.18) * ao + u_sun_color * rim * ao;
-    lit = lit / (lit + vec3(0.84)) * 1.48;
-    frag_color = vec4(clamp(lit, 0.0, 1.0), 1.0);
+    float shadow = sample_shadow_pcf(v_shadow_pos, ndl);
+    float rough = clamp(texture(u_rough_tex, v_uv).r, 0.18, 0.98);
+    float trans = texture(u_trans_tex, v_uv).r;
+
+    vec3 albedo = (eff_mode == 0) ? (u_base_color * v_color.rgb) : (tex.rgb * mix(vec3(1.0), u_base_color * v_color.rgb, 0.45));
+    float diff = (u_alpha_test != 0) ? wrap : max((dot(N, L) + 0.15) / 1.15, 0.0);
+
+    // Subtle GGX-like microfacet specular highlight
+    float shininess = mix(42.0, 4.0, rough * rough);
+    float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.28, 0.03, rough) * shadow * ndl;
+
+    // Leaf Subsurface Scattering (warm backlit translucency glow through foliage!)
+    vec3 sss = vec3(0.0);
+    if (u_alpha_test != 0) {
+        float back = pow(clamp(dot(V, -L + N * 0.42), 0.0, 1.0), 3.0);
+        float sss_amt = (0.28 + 0.52 * trans) * (0.35 + 0.65 * shadow);
+        sss = albedo * u_sun_color * (back * sss_amt * 1.15);
+    }
+
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * 0.14 * (0.4 + 0.6 * hemi);
+    vec3 lit = albedo * (sky_amb * ao + u_sun_color * diff * shadow * 1.25 * ao)
+             + sss * ao
+             + u_sun_color * (spec + rim) * ao;
+
+    frag_color = vec4(aces_tonemap(lit * 1.08), 1.0);
+}
+"#;
+
+const SHADOW_VS: &str = r#"#version 330 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 2) in vec2 a_uv;
+layout(location = 4) in vec4 a_wind;
+
+uniform mat4 u_light_vp;
+uniform mat4 u_model;
+uniform float u_time;
+uniform float u_wind_amp;
+out vec2 v_uv;
+
+void main() {
+    vec3 p = a_pos;
+    if (u_wind_amp > 0.001) {
+        float phase = a_wind.x * 6.28318 + p.x * 0.7 + p.z * 0.5;
+        p.x += sin(u_time * 1.45 + phase) * a_wind.y * 0.08 * u_wind_amp;
+        p.z += cos(u_time * 0.85 + p.y * 0.35) * a_wind.y * 0.04 * u_wind_amp;
+    }
+    v_uv = a_uv;
+    gl_Position = u_light_vp * u_model * vec4(p, 1.0);
+}
+"#;
+
+const SHADOW_FS: &str = r#"#version 330 core
+in vec2 v_uv;
+uniform sampler2D u_tex;
+uniform int u_alpha_test;
+void main() {
+    if (u_alpha_test != 0 && texture(u_tex, v_uv).a < 0.35) {
+        discard;
+    }
+}
+"#;
+
+const GROUND_VS: &str = r#"#version 330 core
+layout(location = 0) in vec3 a_pos;
+uniform mat4 u_vp;
+uniform mat4 u_light_vp;
+out vec3 v_world_pos;
+out vec4 v_shadow_pos;
+void main() {
+    v_world_pos = a_pos;
+    v_shadow_pos = u_light_vp * vec4(a_pos, 1.0);
+    gl_Position = u_vp * vec4(a_pos, 1.0);
+}
+"#;
+
+const GROUND_FS: &str = r#"#version 330 core
+in vec3 v_world_pos;
+in vec4 v_shadow_pos;
+uniform sampler2D u_shadow_map;
+uniform float u_dark;
+uniform float u_radius;
+out vec4 frag_color;
+
+void main() {
+    float r = length(v_world_pos.xz) / max(u_radius, 1.0);
+    float fade = 1.0 - smoothstep(0.55, 1.0, r);
+    if (fade <= 0.001) discard;
+
+    vec3 proj = v_shadow_pos.xyz / max(v_shadow_pos.w, 1e-4) * 0.5 + 0.5;
+    float occ = 0.0;
+    if (proj.x > 0.02 && proj.x < 0.98 && proj.y > 0.02 && proj.y < 0.98 && proj.z < 0.999) {
+        vec2 texel = 1.0 / vec2(textureSize(u_shadow_map, 0));
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                float d = texture(u_shadow_map, proj.xy + vec2(dx, dy) * texel * 1.8).r;
+                occ += (proj.z - 0.0015 > d) ? 1.0 : 0.0;
+            }
+        }
+        occ /= 9.0;
+    }
+    // Soft radial contact shadow around trunk root + directional tree cast shadow
+    float contact = exp(-dot(v_world_pos.xz, v_world_pos.xz) / max(u_radius * u_radius * 0.08, 0.15)) * 0.32;
+    float alpha = clamp((occ * 0.36 + contact) * fade, 0.0, 0.52);
+    vec3 scol = u_dark > 0.5 ? vec3(0.01, 0.02, 0.04) : vec3(0.08, 0.12, 0.20);
+    frag_color = vec4(scol, alpha);
 }
 "#;
 
@@ -1052,6 +1289,88 @@ unsafe fn destroy_pyramid_target(gl: &glow::Context, t: PyramidTarget) {
     }
 }
 
+unsafe fn make_1x1_tex(gl: &glow::Context, rgba: [u8; 4]) -> glow::Texture {
+    unsafe {
+        let tex = gl.create_texture().expect("1x1 tex");
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            1,
+            1,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(Some(&rgba)),
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        tex
+    }
+}
+
+fn build_human_silhouette_lines(x_off: f32, col: [f32; 3], buf: &mut Vec<f32>) {
+    let mut ln = |a: [f32; 3], b: [f32; 3]| {
+        buf.extend_from_slice(&a);
+        buf.extend_from_slice(&col);
+        buf.extend_from_slice(&b);
+        buf.extend_from_slice(&col);
+    };
+    // Architectural 1.75m human figure silhouette standing at `(x_off, 0, 0)`
+    // Legs (0.0 .. 0.90m)
+    ln([x_off - 0.13, 0.0, 0.0], [x_off - 0.09, 0.88, 0.0]);
+    ln([x_off + 0.13, 0.0, 0.0], [x_off + 0.09, 0.88, 0.0]);
+    // Pelvis & torso (0.88 .. 1.44m)
+    ln([x_off - 0.14, 0.88, 0.0], [x_off + 0.14, 0.88, 0.0]);
+    ln([x_off - 0.14, 0.88, 0.0], [x_off - 0.21, 1.44, 0.0]);
+    ln([x_off + 0.14, 0.88, 0.0], [x_off + 0.21, 1.44, 0.0]);
+    ln([x_off - 0.21, 1.44, 0.0], [x_off + 0.21, 1.44, 0.0]);
+    // Arms
+    ln([x_off - 0.21, 1.44, 0.0], [x_off - 0.27, 0.86, 0.0]);
+    ln([x_off + 0.21, 1.44, 0.0], [x_off + 0.27, 0.86, 0.0]);
+    // Neck & head octagon (center y = 1.63m, top = 1.75m)
+    ln([x_off, 1.44, 0.0], [x_off, 1.52, 0.0]);
+    let hc = [x_off, 1.635, 0.0];
+    let hr = 0.115f32;
+    for i in 0..10 {
+        let a0 = (i as f32 / 10.0) * std::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / 10.0) * std::f32::consts::TAU;
+        ln(
+            [hc[0] + a0.cos() * hr * 0.85, hc[1] + a0.sin() * hr, 0.0],
+            [hc[0] + a1.cos() * hr * 0.85, hc[1] + a1.sin() * hr, 0.0],
+        );
+    }
+    // 1.75m height tick above head
+    ln([x_off - 0.24, 1.75, 0.0], [x_off + 0.24, 1.75, 0.0]);
+}
+
+fn build_wire_box_lines(center: [f32; 3], half: [f32; 3], col: [f32; 3], buf: &mut Vec<f32>) {
+    let mut ln = |a: [f32; 3], b: [f32; 3]| {
+        buf.extend_from_slice(&a);
+        buf.extend_from_slice(&col);
+        buf.extend_from_slice(&b);
+        buf.extend_from_slice(&col);
+    };
+    let x0 = center[0] - half[0];
+    let x1 = center[0] + half[0];
+    let y0 = center[1] - half[1];
+    let y1 = center[1] + half[1];
+    let z0 = center[2] - half[2];
+    let z1 = center[2] + half[2];
+    let corners = [
+        [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1],
+        [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1],
+    ];
+    for &(a, b) in &[
+        (0, 1), (1, 2), (2, 3), (3, 0),
+        (4, 5), (5, 6), (6, 7), (7, 4),
+        (0, 4), (1, 5), (2, 6), (3, 7),
+    ] {
+        ln(corners[a], corners[b]);
+    }
+}
+
 impl LiquidGlassRenderer {
     pub fn new(gl: &glow::Context) -> Self {
         unsafe {
@@ -1060,25 +1379,65 @@ impl LiquidGlassRenderer {
             let downsample_prog = compile_program(gl, FULLSCREEN_VS, DOWNSAMPLE_FS);
             let glass_prog = compile_program(gl, FULLSCREEN_VS, GLASS_FS);
             let tree_prog = compile_program(gl, TREE_VS, TREE_FS);
+            let shadow_prog = compile_program(gl, SHADOW_VS, SHADOW_FS);
+            let ground_prog = compile_program(gl, GROUND_VS, GROUND_FS);
             let line_prog = compile_program(gl, LINE_VS, LINE_FS);
             let blur_fbo = gl.create_framebuffer().expect("blur fbo");
 
-            let white_tex = gl.create_texture().expect("white tex");
-            gl.bind_texture(glow::TEXTURE_2D, Some(white_tex));
-            let px: [u8; 4] = [255, 255, 255, 255];
+            let white_tex = make_1x1_tex(gl, [255, 255, 255, 255]);
+            let flat_normal_tex = make_1x1_tex(gl, [128, 128, 255, 255]);
+            let default_rough_tex = make_1x1_tex(gl, [188, 188, 188, 255]);
+            let default_trans_tex = make_1x1_tex(gl, [160, 160, 160, 255]);
+
+            // Shadow map FBO + depth texture
+            let shadow_tex = gl.create_texture().expect("shadow tex");
+            gl.bind_texture(glow::TEXTURE_2D, Some(shadow_tex));
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                glow::RGBA8 as i32,
-                1,
-                1,
+                glow::DEPTH_COMPONENT24 as i32,
+                SHADOW_MAP_SIZE,
+                SHADOW_MAP_SIZE,
                 0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&px)),
+                glow::DEPTH_COMPONENT,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(None),
             );
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            let shadow_fbo = gl.create_framebuffer().expect("shadow fbo");
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(shadow_fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(shadow_tex), 0);
+            gl.draw_buffer(glow::NONE);
+            gl.read_buffer(glow::NONE);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+
+            // Ground shadow catcher quad (scaled dynamically around tree)
+            let ground_vao = gl.create_vertex_array().expect("ground vao");
+            let ground_vbo = gl.create_buffer().expect("ground vbo");
+            let g_verts: [f32; 18] = [
+                -18.0, -0.002, -18.0,  18.0, -0.002, -18.0,  18.0, -0.002,  18.0,
+                -18.0, -0.002, -18.0,  18.0, -0.002,  18.0, -18.0, -0.002,  18.0,
+            ];
+            gl.bind_vertex_array(Some(ground_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(ground_vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&g_verts), glow::STATIC_DRAW);
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 12, 0);
+            gl.bind_vertex_array(None);
+
+            // Dynamic overlay line VAO (human scale ref, obstacles, freehand draw spline)
+            let overlay_vao = gl.create_vertex_array().expect("overlay vao");
+            let overlay_vbo = gl.create_buffer().expect("overlay vbo");
+            gl.bind_vertex_array(Some(overlay_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(overlay_vbo));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 24, 0);
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 24, 12);
+            gl.bind_vertex_array(None);
 
             let grid_verts = build_grid_vertices(true);
             let grid_vao = gl.create_vertex_array().expect("grid vao");
@@ -1092,25 +1451,91 @@ impl LiquidGlassRenderer {
             gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 24, 12);
             gl.bind_vertex_array(None);
 
+            // Async background image decode worker (eliminates 4K PNG frame hitches!)
+            let (tex_req_tx, tex_req_rx) = mpsc::channel::<String>();
+            let (tex_done_tx, tex_done_rx) = mpsc::channel::<DecodedTexJob>();
+            std::thread::spawn(move || {
+                while let Ok(key) = tex_req_rx.recv() {
+                    let rgba = proc_tex::load_any_texture_rgba(&key).map(|im| {
+                        let (w, h) = im.dimensions();
+                        (w, h, im.into_raw())
+                    });
+                    if tex_done_tx.send(DecodedTexJob { key, rgba }).is_err() {
+                        break;
+                    }
+                }
+            });
+
             Self {
                 quad_vao,
                 aurora_prog,
                 downsample_prog,
                 glass_prog,
                 tree_prog,
+                shadow_prog,
+                ground_prog,
                 line_prog,
                 grid_vao,
                 grid_vbo,
                 grid_vert_count: (grid_verts.len() / 6) as i32,
                 grid_is_dark: true,
+                overlay_vao,
+                overlay_vbo,
+                ground_vao,
+                _ground_vbo: ground_vbo,
+                shadow_fbo,
+                shadow_tex,
                 white_tex,
+                flat_normal_tex,
+                default_rough_tex,
+                default_trans_tex,
                 textures: HashMap::new(),
+                pending_tex: HashSet::new(),
+                tex_req_tx,
+                tex_done_rx,
                 submeshes: Vec::new(),
+                mesh_bbox: BoundingBox::empty(),
                 uploaded_revision: 0,
                 scene_target: None,
                 modal_target: None,
                 blur_fbo,
             }
+        }
+    }
+
+    pub fn has_pending_textures(&self) -> bool {
+        !self.pending_tex.is_empty()
+    }
+
+    fn upload_rgba_tex(gl: &glow::Context, w: u32, h: u32, raw: &[u8]) -> glow::Texture {
+        unsafe {
+            let tex = gl.create_texture().expect("create tex");
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                w as i32,
+                h as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(raw)),
+            );
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
+            tex
+        }
+    }
+
+    fn drain_async_textures(&mut self, gl: &glow::Context) {
+        while let Ok(job) = self.tex_done_rx.try_recv() {
+            self.pending_tex.remove(&job.key);
+            let loaded = job.rgba.map(|(w, h, raw)| Self::upload_rgba_tex(gl, w, h, &raw));
+            self.textures.insert(job.key, loaded);
         }
     }
 
@@ -1137,38 +1562,30 @@ impl LiquidGlassRenderer {
         }
     }
 
-    fn get_or_load_texture(&mut self, gl: &glow::Context, path: &str) -> glow::Texture {
+    fn get_or_load_texture(&mut self, gl: &glow::Context, path: &str, fallback: glow::Texture) -> (glow::Texture, bool) {
         if let Some(opt) = self.textures.get(path) {
-            return opt.unwrap_or(self.white_tex);
+            return match *opt {
+                Some(t) => (t, true),
+                None => (fallback, false),
+            };
         }
-        let loaded = image::open(Path::new(path)).ok().map(|im| {
-            let rgba = im.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            unsafe {
-                let tex = gl.create_texture().expect("create tex");
-                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-                gl.tex_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    glow::RGBA8 as i32,
-                    w as i32,
-                    h as i32,
-                    0,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(rgba.as_raw())),
-                );
-                gl.generate_mipmap(glow::TEXTURE_2D);
-                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
-                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
-                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
-                tex
-            }
-        });
-        let ret = loaded.unwrap_or(self.white_tex);
-        self.textures.insert(path.to_string(), loaded);
-        ret
+        // Built-in proc:// textures synthesize in ~3ms and cache forever -> load immediately for crisp frame 0!
+        if proc_tex::is_proc_uri(path) {
+            let loaded = proc_tex::resolve_proc_image(path).map(|im| {
+                let (w, h) = im.dimensions();
+                Self::upload_rgba_tex(gl, w, h, im.as_raw())
+            });
+            self.textures.insert(path.to_string(), loaded);
+            return match loaded {
+                Some(t) => (t, true),
+                None => (fallback, false),
+            };
+        }
+        // Queue external disk textures asynchronously to eliminate UI-thread decode hitches
+        if self.pending_tex.insert(path.to_string()) {
+            let _ = self.tex_req_tx.send(path.to_string());
+        }
+        (fallback, false)
     }
 
     pub fn sync_mesh(&mut self, gl: &glow::Context, mesh: &TreeMesh, revision: u64) {
@@ -1176,6 +1593,7 @@ impl LiquidGlassRenderer {
             return;
         }
         self.clear_submeshes(gl);
+        self.mesh_bbox = mesh.bbox;
         let stride = std::mem::size_of::<Vertex>() as i32;
         unsafe {
             for sm in &mesh.submeshes {
@@ -1209,7 +1627,10 @@ impl LiquidGlassRenderer {
                     ebo,
                     index_count: sm.indices.len() as i32,
                     base_color: sm.base_color,
-                    tex_path: sm.texture_diffuse.clone(),
+                    tex_diffuse: sm.texture_diffuse.clone(),
+                    tex_normal: sm.texture_normal.clone(),
+                    tex_roughness: sm.texture_roughness.clone(),
+                    tex_translucency: sm.texture_translucency.clone(),
                     alpha_test: sm.alpha_test,
                     double_sided: sm.double_sided,
                 });
@@ -1349,6 +1770,7 @@ impl LiquidGlassRenderer {
         if w_px < 4 || h_px < 4 {
             return;
         }
+        self.drain_async_textures(gl);
         self.ensure_grid_polarity(gl, params.theme.is_dark);
 
         // Save caller's FBO & viewport cleanly
@@ -1391,54 +1813,194 @@ impl LiquidGlassRenderer {
             gl.uniform_1_f32(gl.get_uniform_location(self.aurora_prog, "u_solid").as_ref(), if params.theme.solid { 1.0 } else { 0.0 });
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
-            // 1B) 3D Hardware Tree + Ground Grid centered cleanly in the open studio stage
+            // 1B) 3D Hardware Tree + Shadow Map + PBR + SSS + Ground Catcher + Scale Ref + Grove
             if params.show_3d_scene {
                 let stage = params.stage_rect_logical;
                 let logical_w = (w_px as f32 / dpi).max(1.0);
                 let logical_h = (h_px as f32 / dpi).max(1.0);
-                let aspect = (w_px as f32 / h_px.max(1) as f32).max(0.1);
-                let (mut vp, eye) = params.camera.view_proj(aspect);
-
-                // Shift NDC center to align directly with the open 3D stage between sidebar and inspector!
-                let stage_cx = stage[0] + stage[2] * 0.5;
-                let stage_cy = stage[1] + stage[3] * 0.5;
-                let ndc_dx = (stage_cx / logical_w) * 2.0 - 1.0;
-                let ndc_dy = 1.0 - (stage_cy / logical_h) * 2.0;
-                let shift = Mat4::from_translation(Vec3::new(ndc_dx, ndc_dy, 0.0));
-                vp = shift * vp;
-
-                gl.enable(glow::DEPTH_TEST);
-                gl.depth_func(glow::LESS);
-                gl.depth_mask(true);
-
-                if params.show_grid {
-                    gl.enable(glow::BLEND);
-                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                    gl.use_program(Some(self.line_prog));
-                    gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.line_prog, "u_vp").as_ref(), false, vp.as_ref());
-                    gl.bind_vertex_array(Some(self.grid_vao));
-                    gl.draw_arrays(glow::LINES, 0, self.grid_vert_count);
-                    gl.disable(glow::BLEND);
-                }
+                let (vp, eye) = params.camera.stage_view_proj(logical_w, logical_h, stage);
 
                 let az = params.lighting.sun_azimuth_deg.to_radians();
                 let el = params.lighting.sun_elevation_deg.to_radians();
                 let sun_dir = Vec3::new(az.sin() * el.cos(), el.sin(), az.cos() * el.cos()).normalize_or(Vec3::Y);
 
+                // Resolve PBR texture handles for every submesh
+                let mut pbr_handles = Vec::with_capacity(self.submeshes.len());
+                for i in 0..self.submeshes.len() {
+                    let td = self.submeshes[i].tex_diffuse.clone();
+                    let tn = self.submeshes[i].tex_normal.clone();
+                    let tr = self.submeshes[i].tex_roughness.clone();
+                    let tt = self.submeshes[i].tex_translucency.clone();
+                    let (hd, _) = match td {
+                        Some(ref p) => self.get_or_load_texture(gl, p, self.white_tex),
+                        None => (self.white_tex, false),
+                    };
+                    let (hn, has_n) = match tn {
+                        Some(ref p) => self.get_or_load_texture(gl, p, self.flat_normal_tex),
+                        None => (self.flat_normal_tex, false),
+                    };
+                    let (hr, _) = match tr {
+                        Some(ref p) => self.get_or_load_texture(gl, p, self.default_rough_tex),
+                        None => (self.default_rough_tex, false),
+                    };
+                    let (ht, _) = match tt {
+                        Some(ref p) => self.get_or_load_texture(gl, p, self.default_trans_tex),
+                        None => (self.default_trans_tex, false),
+                    };
+                    pbr_handles.push((hd, hn, has_n, hr, ht));
+                }
+
+                // Compute instance transforms (hero tree + optional 3x3 Forest Grove)
+                let bb_sz = self.mesh_bbox.size();
+                let tree_span = bb_sz[0].max(bb_sz[2]).max(bb_sz[1] * 0.55).max(1.2);
+                let mut instances: Vec<Mat4> = Vec::with_capacity(9);
+                instances.push(Mat4::IDENTITY);
+                if params.show_grove {
+                    let sp = tree_span * 1.45;
+                    let offsets = [
+                        (-sp, -sp, 0.85f32, 0.92f32), (0.0, -sp * 1.1, 2.1, 1.05), (sp, -sp, 3.4, 0.88),
+                        (-sp * 1.15, 0.0, 1.4, 0.96), (sp * 1.15, 0.0, 4.7, 1.04),
+                        (-sp, sp, 5.2, 0.86), (0.0, sp * 1.1, 2.8, 0.94), (sp, sp, 0.4, 0.90),
+                    ];
+                    for (ox, oz, rot_y, sc) in offsets {
+                        instances.push(Mat4::from_scale_rotation_translation(
+                            Vec3::splat(sc),
+                            glam::Quat::from_rotation_y(rot_y),
+                            Vec3::new(ox, 0.0, oz),
+                        ));
+                    }
+                }
+
+                // Compute tight orthographic directional shadow matrix
+                let bb_center = if self.mesh_bbox.is_valid() { self.mesh_bbox.center() } else { Vec3::Y };
+                let shadow_rad = (bb_sz[0].hypot(bb_sz[1]).hypot(bb_sz[2]) * 0.65).max(1.2)
+                    * if params.show_grove { 2.4 } else { 1.15 };
+                let light_eye = bb_center + sun_dir * (shadow_rad * 2.5);
+                let light_up = if sun_dir.y.abs() > 0.95 { Vec3::NEG_Z } else { Vec3::Y };
+                let light_vp = Mat4::orthographic_rh_gl(
+                    -shadow_rad, shadow_rad, -shadow_rad, shadow_rad, 0.1, shadow_rad * 6.0,
+                ) * Mat4::look_at_rh(light_eye, bb_center, light_up);
+
+                // PASS 1A: Directional Depth Shadow Map (1536x1536)
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_func(glow::LESS);
+                gl.depth_mask(true);
+                if params.show_shadows {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.shadow_fbo));
+                    gl.viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+                    gl.clear_depth_f32(1.0);
+                    gl.clear(glow::DEPTH_BUFFER_BIT);
+                    gl.use_program(Some(self.shadow_prog));
+                    gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.shadow_prog, "u_light_vp").as_ref(), false, light_vp.as_ref());
+                    gl.uniform_1_f32(gl.get_uniform_location(self.shadow_prog, "u_time").as_ref(), params.time_sec);
+                    gl.uniform_1_f32(gl.get_uniform_location(self.shadow_prog, "u_wind_amp").as_ref(), if params.wind_enabled { 1.0 } else { 0.0 });
+                    gl.uniform_1_i32(gl.get_uniform_location(self.shadow_prog, "u_tex").as_ref(), 0);
+                    let loc_sm = gl.get_uniform_location(self.shadow_prog, "u_model");
+                    let loc_sa = gl.get_uniform_location(self.shadow_prog, "u_alpha_test");
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.disable(glow::CULL_FACE);
+
+                    for model in &instances {
+                        gl.uniform_matrix_4_f32_slice(loc_sm.as_ref(), false, model.as_ref());
+                        for (sm, (hd, _, _, _, _)) in self.submeshes.iter().zip(pbr_handles.iter()) {
+                            gl.bind_texture(glow::TEXTURE_2D, Some(*hd));
+                            gl.uniform_1_i32(loc_sa.as_ref(), if sm.alpha_test { 1 } else { 0 });
+                            gl.bind_vertex_array(Some(sm.vao));
+                            gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
+                        }
+                    }
+
+                    // Return to scene FBO
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(scene_fbo));
+                    gl.viewport(0, 0, w_px, h_px);
+                }
+
+                // Soft ground shadow-catcher plane
+                if params.show_shadows {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    gl.depth_mask(false);
+                    gl.use_program(Some(self.ground_prog));
+                    gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.ground_prog, "u_vp").as_ref(), false, vp.as_ref());
+                    gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.ground_prog, "u_light_vp").as_ref(), false, light_vp.as_ref());
+                    gl.uniform_1_i32(gl.get_uniform_location(self.ground_prog, "u_shadow_map").as_ref(), 4);
+                    gl.uniform_1_f32(gl.get_uniform_location(self.ground_prog, "u_dark").as_ref(), if params.theme.is_dark { 1.0 } else { 0.0 });
+                    gl.uniform_1_f32(gl.get_uniform_location(self.ground_prog, "u_radius").as_ref(), (shadow_rad * 1.4).clamp(3.0, 17.5));
+                    gl.active_texture(glow::TEXTURE4);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.shadow_tex));
+                    gl.bind_vertex_array(Some(self.ground_vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                    gl.depth_mask(true);
+                    gl.disable(glow::BLEND);
+                }
+
+                // Grid + 1.75m Human Scale Silhouette + Obstacles + Freehand Draw Spline Preview
+                if params.show_grid || params.show_human_scale || !params.obstacles.is_empty() || params.draw_stroke_preview.len() >= 2 {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    gl.use_program(Some(self.line_prog));
+                    gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.line_prog, "u_vp").as_ref(), false, vp.as_ref());
+                    if params.show_grid {
+                        gl.bind_vertex_array(Some(self.grid_vao));
+                        gl.draw_arrays(glow::LINES, 0, self.grid_vert_count);
+                    }
+                    let mut ov_lines: Vec<f32> = Vec::new();
+                    if params.show_human_scale {
+                        let hx = -(bb_sz[0] * 0.5 + 0.85).clamp(1.1, 4.5);
+                        let hcol = if params.theme.is_dark { [0.42, 0.84, 0.98] } else { [0.10, 0.45, 0.78] };
+                        build_human_silhouette_lines(hx, hcol, &mut ov_lines);
+                    }
+                    for ob in &params.obstacles {
+                        build_wire_box_lines(ob.center, ob.half_extents, [0.96, 0.56, 0.22], &mut ov_lines);
+                    }
+                    if params.draw_stroke_preview.len() >= 2 {
+                        let scol = [0.28, 0.94, 0.62];
+                        for w in params.draw_stroke_preview.windows(2) {
+                            ov_lines.extend_from_slice(&w[0]);
+                            ov_lines.extend_from_slice(&scol);
+                            ov_lines.extend_from_slice(&w[1]);
+                            ov_lines.extend_from_slice(&scol);
+                        }
+                    }
+                    if !ov_lines.is_empty() {
+                        gl.bind_vertex_array(Some(self.overlay_vao));
+                        gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.overlay_vbo));
+                        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&ov_lines), glow::STREAM_DRAW);
+                        gl.draw_arrays(glow::LINES, 0, (ov_lines.len() / 6) as i32);
+                    }
+                    gl.disable(glow::BLEND);
+                }
+
+                // PASS 1B: Main PBR + SSS + PCF Shadow Tree Pass
                 gl.use_program(Some(self.tree_prog));
                 gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.tree_prog, "u_vp").as_ref(), false, vp.as_ref());
+                gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.tree_prog, "u_light_vp").as_ref(), false, light_vp.as_ref());
                 gl.uniform_1_f32(gl.get_uniform_location(self.tree_prog, "u_time").as_ref(), params.time_sec);
                 gl.uniform_1_f32(gl.get_uniform_location(self.tree_prog, "u_wind_amp").as_ref(), if params.wind_enabled { 1.0 } else { 0.0 });
                 gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_tex").as_ref(), 0);
-                let mode_i = match params.material_mode {
-                    MaterialMode::VertexColors => 0,
-                    MaterialMode::Textured => 1,
-                    MaterialMode::Wind => 2,
-                    MaterialMode::Wireframe => 3,
-                    MaterialMode::Normals => 4,
-                    MaterialMode::AmbientOcclusion => 5,
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_normal_tex").as_ref(), 1);
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_rough_tex").as_ref(), 2);
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_trans_tex").as_ref(), 3);
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_shadow_map").as_ref(), 4);
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_shadows_on").as_ref(), if params.show_shadows { 1 } else { 0 });
+
+                let mode_to_i = |m: MaterialMode| -> i32 {
+                    match m {
+                        MaterialMode::VertexColors => 0,
+                        MaterialMode::Textured => 1,
+                        MaterialMode::Wind => 2,
+                        MaterialMode::Wireframe => 3,
+                        MaterialMode::Normals => 4,
+                        MaterialMode::AmbientOcclusion => 5,
+                        MaterialMode::UvChecker => 6,
+                    }
                 };
-                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_mode").as_ref(), mode_i);
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_mode").as_ref(), mode_to_i(params.material_mode));
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_split_on").as_ref(), if params.split_enabled { 1 } else { 0 });
+                let split_x_px = (stage[0] + stage[2] * params.split_x_frac.clamp(0.05, 0.95)) * dpi;
+                gl.uniform_1_f32(gl.get_uniform_location(self.tree_prog, "u_split_x_px").as_ref(), split_x_px);
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_mode_right").as_ref(), mode_to_i(params.split_right_mode));
+
                 gl.uniform_3_f32(gl.get_uniform_location(self.tree_prog, "u_sun_dir").as_ref(), sun_dir.x, sun_dir.y, sun_dir.z);
                 gl.uniform_3_f32(gl.get_uniform_location(self.tree_prog, "u_sun_color").as_ref(), params.lighting.sun_color[0], params.lighting.sun_color[1], params.lighting.sun_color[2]);
                 gl.uniform_3_f32(gl.get_uniform_location(self.tree_prog, "u_ambient_color").as_ref(), params.lighting.ambient_color[0], params.lighting.ambient_color[1], params.lighting.ambient_color[2]);
@@ -1448,33 +2010,59 @@ impl LiquidGlassRenderer {
                 gl.polygon_mode(glow::FRONT_AND_BACK, if is_wire { glow::LINE } else { glow::FILL });
                 gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_wire_override").as_ref(), if is_wire { 1 } else { 0 });
 
-                let mut tex_handles = Vec::with_capacity(self.submeshes.len());
-                for i in 0..self.submeshes.len() {
-                    let p = self.submeshes[i].tex_path.clone();
-                    let h = match p {
-                        Some(ref path) => self.get_or_load_texture(gl, path),
-                        None => self.white_tex,
-                    };
-                    tex_handles.push(h);
-                }
+                gl.active_texture(glow::TEXTURE4);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.shadow_tex));
 
+                let loc_model = gl.get_uniform_location(self.tree_prog, "u_model");
                 let loc_base = gl.get_uniform_location(self.tree_prog, "u_base_color");
                 let loc_alpha = gl.get_uniform_location(self.tree_prog, "u_alpha_test");
-                gl.active_texture(glow::TEXTURE0);
-                for (sm, tex) in self.submeshes.iter().zip(tex_handles.iter()) {
-                    if sm.double_sided || is_wire {
-                        gl.disable(glow::CULL_FACE);
-                    } else {
-                        gl.enable(glow::CULL_FACE);
-                        gl.cull_face(glow::BACK);
+                let loc_has_n = gl.get_uniform_location(self.tree_prog, "u_has_normal");
+
+                for model in &instances {
+                    gl.uniform_matrix_4_f32_slice(loc_model.as_ref(), false, model.as_ref());
+                    for (sm, &(hd, hn, has_n, hr, ht)) in self.submeshes.iter().zip(pbr_handles.iter()) {
+                        if sm.double_sided || is_wire {
+                            gl.disable(glow::CULL_FACE);
+                        } else {
+                            gl.enable(glow::CULL_FACE);
+                            gl.cull_face(glow::BACK);
+                        }
+                        gl.active_texture(glow::TEXTURE0);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(hd));
+                        gl.active_texture(glow::TEXTURE1);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(hn));
+                        gl.active_texture(glow::TEXTURE2);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(hr));
+                        gl.active_texture(glow::TEXTURE3);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(ht));
+
+                        gl.uniform_3_f32(loc_base.as_ref(), sm.base_color[0], sm.base_color[1], sm.base_color[2]);
+                        gl.uniform_1_i32(loc_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
+                        gl.uniform_1_i32(loc_has_n.as_ref(), if has_n { 1 } else { 0 });
+                        gl.bind_vertex_array(Some(sm.vao));
+                        gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
                     }
-                    gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
-                    gl.uniform_3_f32(loc_base.as_ref(), sm.base_color[0], sm.base_color[1], sm.base_color[2]);
-                    gl.uniform_1_i32(loc_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
-                    gl.bind_vertex_array(Some(sm.vao));
-                    gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
                 }
 
+                // If A/B Split right side is Wireframe, overlay wireframe cleanly clipped with GL scissor!
+                if params.split_enabled && params.split_right_mode == MaterialMode::Wireframe && !is_wire {
+                    let sx = (split_x_px.round() as i32).clamp(0, w_px);
+                    gl.enable(glow::SCISSOR_TEST);
+                    gl.scissor(sx, 0, (w_px - sx).max(0), h_px);
+                    gl.polygon_mode(glow::FRONT_AND_BACK, glow::LINE);
+                    gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_wire_override").as_ref(), 1);
+                    gl.disable(glow::CULL_FACE);
+                    for model in &instances {
+                        gl.uniform_matrix_4_f32_slice(loc_model.as_ref(), false, model.as_ref());
+                        for sm in &self.submeshes {
+                            gl.bind_vertex_array(Some(sm.vao));
+                            gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
+                        }
+                    }
+                    gl.disable(glow::SCISSOR_TEST);
+                }
+
+                gl.active_texture(glow::TEXTURE0);
                 gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
                 gl.disable(glow::CULL_FACE);
                 gl.disable(glow::DEPTH_TEST);

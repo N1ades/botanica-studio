@@ -79,6 +79,7 @@ pub enum MaterialMode {
     Wireframe,
     Normals,
     AmbientOcclusion,
+    UvChecker,
 }
 
 impl MaterialMode {
@@ -89,6 +90,7 @@ impl MaterialMode {
         "Wireframe",
         "Normals",
         "Ambient Occlusion",
+        "UV Checker",
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -99,6 +101,7 @@ impl MaterialMode {
             Self::Wireframe => "Wireframe",
             Self::Normals => "Normals",
             Self::AmbientOcclusion => "Ambient Occlusion",
+            Self::UvChecker => "UV Checker",
         }
     }
 
@@ -110,9 +113,206 @@ impl MaterialMode {
             "wireframe" | "3" => Ok(Self::Wireframe),
             "normals" | "4" => Ok(Self::Normals),
             "ao" | "ambient occlusion" | "ambient_occlusion" | "5" => Ok(Self::AmbientOcclusion),
+            "uv" | "uv_checker" | "uv checker" | "6" => Ok(Self::UvChecker),
             _ => Err(format!("Invalid material_mode '{s}'")),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WindExportProfile {
+    #[default]
+    Default,
+    UnityNature,
+    UnrealPivotPainter,
+    VrchatPoiyomi,
+    GodotSpatial,
+}
+
+impl WindExportProfile {
+    pub const ALL: &'static [&'static str] = &[
+        "Default",
+        "Unity Nature",
+        "Unreal PivotPainter",
+        "VRChat Poiyomi",
+        "Godot Spatial",
+    ];
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::UnityNature => "Unity Nature",
+            Self::UnrealPivotPainter => "Unreal PivotPainter",
+            Self::VrchatPoiyomi => "VRChat Poiyomi",
+            Self::GodotSpatial => "Godot Spatial",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "default" | "treeit" | "0" => Ok(Self::Default),
+            "unity" | "unity_nature" | "unity nature" | "urp" | "1" => Ok(Self::UnityNature),
+            "unreal" | "pivot_painter" | "unreal_pivot_painter" | "unreal pivotpainter" | "ue" | "2" => Ok(Self::UnrealPivotPainter),
+            "vrchat" | "poiyomi" | "vrchat_poiyomi" | "vrchat poiyomi" | "3" => Ok(Self::VrchatPoiyomi),
+            "godot" | "godot_spatial" | "godot spatial" | "4" => Ok(Self::GodotSpatial),
+            _ => Err(format!("Invalid wind_profile '{s}'")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetTarget {
+    QuestWorld,
+    #[default]
+    PcVrchat,
+    GameStandard,
+    HeroCinematic,
+}
+
+impl BudgetTarget {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::QuestWorld => "VRChat Quest",
+            Self::PcVrchat => "VRChat PC",
+            Self::GameStandard => "Game Standard",
+            Self::HeroCinematic => "Hero Cinematic",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "quest" | "quest_world" | "vrchat quest" => Ok(Self::QuestWorld),
+            "pc" | "vrchat" | "pc_vrchat" | "vrchat pc" => Ok(Self::PcVrchat),
+            "game" | "game_standard" | "standard" => Ok(Self::GameStandard),
+            "hero" | "hero_cinematic" | "cinematic" => Ok(Self::HeroCinematic),
+            _ => Err(format!("Invalid budget_target '{s}'")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CrownEnvelope {
+    #[default]
+    Sphere,
+    Cone,
+    Dome,
+    BonsaiCloud,
+    Arch,
+}
+
+impl CrownEnvelope {
+    pub const ALL: &'static [&'static str] = &["Sphere", "Cone", "Dome", "Bonsai Cloud", "Arch"];
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Sphere => "Sphere",
+            Self::Cone => "Cone",
+            Self::Dome => "Dome",
+            Self::BonsaiCloud => "Bonsai Cloud",
+            Self::Arch => "Arch",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "sphere" | "0" => Ok(Self::Sphere),
+            "cone" | "1" => Ok(Self::Cone),
+            "dome" | "umbrella" | "2" => Ok(Self::Dome),
+            "bonsai" | "bonsai_cloud" | "bonsai cloud" | "3" => Ok(Self::BonsaiCloud),
+            "arch" | "pergola" | "4" => Ok(Self::Arch),
+            _ => Err(format!("Invalid crown_envelope '{s}'")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObstacleBox {
+    pub name: String,
+    pub center: [f32; 3],
+    pub half_extents: [f32; 3],
+    #[serde(default = "default_repel")]
+    pub repel_strength: f32,
+}
+
+fn default_repel() -> f32 { 1.0 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpaceColonizationSettings {
+    pub enabled: bool,
+    pub envelope: CrownEnvelope,
+    pub attractor_count: u32,
+    pub influence_dist: f32,
+    pub kill_dist: f32,
+    pub step_len: f32,
+    pub envelope_radius: f32,
+    pub envelope_height: f32,
+    pub envelope_offset_y: f32,
+    #[serde(default)]
+    pub obstacles: Vec<ObstacleBox>,
+}
+
+impl Default for SpaceColonizationSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            envelope: CrownEnvelope::Sphere,
+            attractor_count: 180,
+            influence_dist: 1.4,
+            kill_dist: 0.24,
+            step_len: 0.14,
+            envelope_radius: 1.6,
+            envelope_height: 2.2,
+            envelope_offset_y: 2.4,
+            obstacles: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MacroEnvSettings {
+    /// Tree biological age [0.0 = sapling, 0.5 = mature neutral, 1.0 = gnarled ancient].
+    pub age: f32,
+    /// Season cycle [0.0 = spring, 0.35 = summer neutral, 0.72 = autumn, 1.0 = winter].
+    pub season: f32,
+    /// Snow accumulation on upward-facing geometry [0.0..1.0].
+    pub snow_amount: f32,
+    /// Spherical crown normal transfer on leaf cards for lush Ghibli/SpeedTree shading [0.0..1.0].
+    pub leaf_normal_transfer: f32,
+    /// Branch-to-parent collar flaring & normal weld blending [0.0..1.0].
+    pub collar_weld: f32,
+}
+
+impl Default for MacroEnvSettings {
+    fn default() -> Self {
+        Self {
+            age: 0.5,
+            season: 0.35,
+            snow_amount: 0.0,
+            leaf_normal_transfer: 0.35,
+            collar_weld: 0.45,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BranchBendOverride {
+    pub branch_id: u32,
+    pub delta_xyz: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DrawnBranchSpline {
+    pub points: Vec<[f32; 3]>,
+    pub base_radius: f32,
+    pub tip_radius: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManualSculptOverrides {
+    #[serde(default)]
+    pub pruned_branch_ids: Vec<u32>,
+    #[serde(default)]
+    pub bend_overrides: Vec<BranchBendOverride>,
+    #[serde(default)]
+    pub drawn_splines: Vec<DrawnBranchSpline>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1192,7 +1392,22 @@ pub struct ExportSettings {
     /// Default 1.0 = meters (1.0 unit = 1 meter), or 100 = Tree It cm convention.
     pub export_scale_xyz: [f32; 3],
     pub export_angle_xyz: [f32; 3],
+    #[serde(default)]
+    pub wind_profile: WindExportProfile,
+    #[serde(default = "default_true")]
+    pub binary_fbx: bool,
+    #[serde(default = "default_true")]
+    pub embed_textures: bool,
+    #[serde(default)]
+    pub generate_lightmap_uv2: bool,
+    #[serde(default)]
+    pub pack_single_atlas: bool,
+    #[serde(default = "default_atlas_size")]
+    pub atlas_size: u32,
 }
+
+fn default_true() -> bool { true }
+fn default_atlas_size() -> u32 { 1024 }
 
 impl Default for ExportSettings {
     fn default() -> Self {
@@ -1208,6 +1423,12 @@ impl Default for ExportSettings {
             texture_format: ".png".to_string(),
             export_scale_xyz: [100.0, 100.0, 100.0],
             export_angle_xyz: [0.0, 0.0, 0.0],
+            wind_profile: WindExportProfile::Default,
+            binary_fbx: true,
+            embed_textures: true,
+            generate_lightmap_uv2: false,
+            pack_single_atlas: false,
+            atlas_size: 1024,
         }
     }
 }
@@ -1409,6 +1630,14 @@ pub struct TreeProject {
     pub selected_leaf: usize,
     pub selected_mesh: usize,
     pub show_only_generator: Option<(TabKind, usize)>,
+    #[serde(default)]
+    pub macro_env: MacroEnvSettings,
+    #[serde(default)]
+    pub space_colonization: SpaceColonizationSettings,
+    #[serde(default)]
+    pub sculpt: ManualSculptOverrides,
+    #[serde(default)]
+    pub budget_target: BudgetTarget,
 }
 
 impl Default for TreeProject {
@@ -1432,6 +1661,10 @@ impl Default for TreeProject {
             selected_leaf: 0,
             selected_mesh: 0,
             show_only_generator: None,
+            macro_env: MacroEnvSettings::default(),
+            space_colonization: SpaceColonizationSettings::default(),
+            sculpt: ManualSculptOverrides::default(),
+            budget_target: BudgetTarget::default(),
         }
     }
 }
@@ -1560,6 +1793,14 @@ impl TreeProject {
                 push("joints.pitch", "Joints", "Pitch", "number", ParamValue::Float(j.pitch as f64), Some([-180.0, 180.0]), None);
                 push("joints.yaw", "Joints", "Yaw", "number", ParamValue::Float(j.yaw as f64), Some([-180.0, 180.0]), None);
                 push("joints.roll", "Joints", "Roll", "number", ParamValue::Float(j.roll as f64), Some([-180.0, 180.0]), None);
+                let me = &self.macro_env;
+                push("macro_env.age", "Botany & Environment", "Age", "number", ParamValue::Float(me.age as f64), Some([0.0, 1.0]), None);
+                push("macro_env.season", "Botany & Environment", "Season", "number", ParamValue::Float(me.season as f64), Some([0.0, 1.0]), None);
+                push("macro_env.snow_amount", "Botany & Environment", "Snow Amount", "number", ParamValue::Float(me.snow_amount as f64), Some([0.0, 1.0]), None);
+                push("macro_env.leaf_normal_transfer", "Botany & Environment", "Leaf Normal Transfer", "number", ParamValue::Float(me.leaf_normal_transfer as f64), Some([0.0, 1.0]), None);
+                push("macro_env.collar_weld", "Botany & Environment", "Branch Collar Weld", "number", ParamValue::Float(me.collar_weld as f64), Some([0.0, 1.0]), None);
+                push("space_colonization.enabled", "Space Colonization", "Enable Space Colonization", "bool", ParamValue::Bool(self.space_colonization.enabled), None, None);
+                push("space_colonization.envelope", "Space Colonization", "Crown Envelope", "enum", ParamValue::Text(self.space_colonization.envelope.as_str().into()), None, Some(CrownEnvelope::ALL.to_vec()));
             }
             TabKind::Trunk => {
                 let idx = gen_idx.unwrap_or(self.selected_trunk);
@@ -1763,6 +2004,13 @@ impl TreeProject {
                     "pitch" => j.pitch = val.as_f32()?,
                     "yaw" => j.yaw = val.as_f32()?,
                     "roll" => j.roll = val.as_f32()?,
+                    "age" => self.macro_env.age = val.as_f32()?.clamp(0.0, 1.0),
+                    "season" => self.macro_env.season = val.as_f32()?.clamp(0.0, 1.0),
+                    "snow_amount" | "snow" => self.macro_env.snow_amount = val.as_f32()?.clamp(0.0, 1.0),
+                    "leaf_normal_transfer" | "normal_transfer" => self.macro_env.leaf_normal_transfer = val.as_f32()?.clamp(0.0, 1.0),
+                    "collar_weld" => self.macro_env.collar_weld = val.as_f32()?.clamp(0.0, 1.0),
+                    "space_colonization" | "enabled" => self.space_colonization.enabled = val.as_bool()?,
+                    "envelope" | "crown_envelope" => self.space_colonization.envelope = CrownEnvelope::parse(&val.as_str())?,
                     _ => return Err(format!("Unknown tree parameter '{key}'")),
                 }
             }

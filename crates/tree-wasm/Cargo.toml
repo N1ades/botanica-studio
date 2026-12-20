@@ -1,0 +1,17 @@
+[package]
+name = "tree-wasm"
+version = "0.5.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tree-core = { path = "../tree-core" }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"

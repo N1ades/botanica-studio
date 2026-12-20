@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Nyades Tree — Live WebAssembly 3D Studio</title>
+<style>
+  :root {
+    --bg: #0c0f15;
+    --panel: rgba(20, 25, 36, 0.56);
+    --border: rgba(255, 255, 255, 0.14);
+    --fg: #eef3fb;
+    --muted: #9aa7bd;
+    --accent: #7aa7ff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Segoe UI", system-ui, sans-serif; }
+  body {
+    background: radial-gradient(circle at 22% 18%, rgba(122,167,255,0.22), transparent 44%),
+                radial-gradient(circle at 80% 78%, rgba(88,214,168,0.16), transparent 48%), var(--bg);
+    color: var(--fg); height: 100vh; overflow: hidden; display: flex; gap: 14px; padding: 14px;
+  }
+  .glass {
+    background: var(--panel); backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    border: 1px solid var(--border); border-radius: 20px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.18);
+  }
+  aside { width: 300px; padding: 18px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+  main { flex: 1; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+  canvas { width: 100%; height: 100%; display: block; border-radius: 20px; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  h1 { font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .badge { width: 24px; height: 24px; border-radius: 7px; background: var(--accent); color: #0b1020; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  .micro { font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
+  select, button {
+    width: 100%; padding: 9px 12px; border-radius: 999px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.07); color: var(--fg); font-size: 13px; cursor: pointer;
+  }
+  select option { background: #141924; color: #eef3fb; }
+  button.primary { background: var(--accent); color: #0a1020; font-weight: 600; border-color: transparent; }
+  button:hover { filter: brightness(1.12); }
+  .row { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 3px; }
+  .val { font-family: Consolas, monospace; color: var(--accent); font-size: 12px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .hud {
+    position: absolute; bottom: 14px; left: 14px; right: 14px; padding: 10px 16px;
+    display: flex; justify-content: space-between; align-items: center; font-size: 12px;
+    border-radius: 999px; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <aside class="glass">
+    <h1><span class="badge">N</span> Nyades Tree WASM</h1>
+    <div class="micro">Species preset (24 built-in)</div>
+    <select id="preset"></select>
+
+    <div class="micro">Botany & environment</div>
+    <div><div class="row"><span>Seed</span><span class="val" id="v-seed">42</span></div><input id="seed" type="range" min="1" max="999" value="42"></div>
+    <div><div class="row"><span>Global Scale</span><span class="val" id="v-scale">580%</span></div><input id="scale" type="range" min="100" max="1500" value="580"></div>
+    <div><div class="row"><span>Biological Age</span><span class="val" id="v-age">0.50</span></div><input id="age" type="range" min="0" max="100" value="50"></div>
+    <div><div class="row"><span>Season (Spr→Win)</span><span class="val" id="v-season">0.35</span></div><input id="season" type="range" min="0" max="100" value="35"></div>
+    <div><div class="row"><span>Snow Accumulation</span><span class="val" id="v-snow">0%</span></div><input id="snow" type="range" min="0" max="100" value="0"></div>
+    <div><div class="row"><span>Branch Count</span><span class="val" id="v-br">16</span></div><input id="br" type="range" min="0" max="50" value="16"></div>
+    <div><div class="row"><span>Leaf Count</span><span class="val" id="v-lf">260</span></div><input id="lf" type="range" min="0" max="420" value="260"></div>
+
+    <div style="display:flex;gap:8px;margin-top:4px;">
+      <button id="toggle-sc">Space Col: Off</button>
+      <button id="toggle-wind">Wind: On</button>
+    </div>
+    <button class="primary" id="dl-glb">Download .GLB (Rust WASM)</button>
+    <div style="font-size:11px;color:var(--muted);line-height:1.45;">
+      Drag to orbit · Scroll to zoom · Powered by clean-room Rust <code>tree-core</code> running natively in WebAssembly.
+    </div>
+  </aside>
+  <main class="glass">
+    <canvas id="gl"></canvas>
+    <div class="hud glass" id="hud">Loading Rust WASM engine...</div>
+  </main>
+
+<script type="module">
+const PRESETS = ["sakura","spruce","oak","birch","autumn_maple","bonsai","pine","alpine_pine","willow","cypress","redwood","acacia","baobab","apple_blossom","dead_tree","bamboo","palm","tropical_fern","bush","stump"];
+const sel = document.getElementById("preset");
+PRESETS.forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = p.replace(/_/g," "); sel.appendChild(o); });
+
+const canvas = document.getElementById("gl");
+const gl = canvas.getContext("webgl2", { antialias: true, alpha: true });
+let wasm, mem, vbo, ibo, idxCount = 0;
+let yaw = 0.5, pitch = 0.25, dist = 8.0, targetY = 2.5, windOn = true, scOn = false;
+
+const VS = `#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_norm;
+layout(location=2) in vec3 a_col;
+layout(location=3) in vec3 a_wind;
+uniform mat4 u_vp; uniform float u_time; uniform float u_wind;
+out vec3 v_norm; out vec3 v_col;
+void main(){
+  vec3 p = a_pos;
+  if(u_wind > 0.5){
+    float ph = a_wind.z * 6.283 + p.x * 0.7;
+    p.x += sin(u_time * 1.6 + ph) * a_wind.x * 0.08 + sin(u_time * 5.2 + ph * 3.0) * a_wind.y * 0.02;
+  }
+  v_norm = normalize(a_norm); v_col = a_col;
+  gl_Position = u_vp * vec4(p, 1.0);
+}`;
+const FS = `#version 300 es
+precision highp float;
+in vec3 v_norm; in vec3 v_col; out vec4 o;
+void main(){
+  vec3 N = normalize(v_norm); if(!gl_FrontFacing) N = -N;
+  vec3 L = normalize(vec3(0.55, 0.78, 0.42));
+  float ndl = max(dot(N, L) * 0.7 + 0.3, 0.0);
+  vec3 amb = mix(vec3(0.18,0.22,0.28), vec3(0.35,0.44,0.58), 0.5 + 0.5 * N.y);
+  vec3 lit = v_col * (amb + vec3(1.0,0.96,0.88) * ndl * 1.15);
+  lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);
+  o = vec4(clamp(lit, 0.0, 1.0), 1.0);
+}`;
+function compile(ty, src){ const s = gl.createShader(ty); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+vbo = gl.createBuffer(); ibo = gl.createBuffer();
+
+function syncMesh() {
+  const vp = wasm.wasm_vbuf_ptr(), vl = wasm.wasm_vbuf_len();
+  const ip = wasm.wasm_ibuf_ptr(), il = wasm.wasm_ibuf_len();
+  const verts = new Float32Array(mem.buffer, vp, vl);
+  const idxs = new Uint32Array(mem.buffer, ip, il);
+  idxCount = il;
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxs, gl.DYNAMIC_DRAW);
+  const sp = wasm.wasm_stats_ptr(), sl = wasm.wasm_stats_len();
+  const st = JSON.parse(new TextDecoder().decode(new Uint8Array(mem.buffer, sp, sl)));
+  targetY = (st.min[1] + st.max[1]) * 0.5;
+  dist = Math.max(2.0, st.height_m * 1.65);
+  document.getElementById("hud").textContent = `${st.name} · ${st.triangles.toLocaleString()} tris · H ${st.height_m.toFixed(2)}m · W ${st.width_m.toFixed(2)}m`;
+}
+
+function updateParams() {
+  const seed = +document.getElementById("seed").value;
+  const scale = +document.getElementById("scale").value;
+  const age = +document.getElementById("age").value / 100;
+  const season = +document.getElementById("season").value / 100;
+  const snow = +document.getElementById("snow").value / 100;
+  const br = +document.getElementById("br").value;
+  const lf = +document.getElementById("lf").value;
+  document.getElementById("v-seed").textContent = seed;
+  document.getElementById("v-scale").textContent = `${scale}%`;
+  document.getElementById("v-age").textContent = age.toFixed(2);
+  document.getElementById("v-season").textContent = season.toFixed(2);
+  document.getElementById("v-snow").textContent = `${Math.round(snow*100)}%`;
+  document.getElementById("v-br").textContent = br;
+  document.getElementById("v-lf").textContent = lf;
+  if (!wasm) return;
+  const t0 = performance.now();
+  wasm.wasm_update_params(seed, scale, age, season, snow, br, lf, scOn ? 1 : 0);
+  const dt = (performance.now() - t0).toFixed(2);
+  syncMesh();
+  document.getElementById("hud").textContent += ` · ${dt} ms WASM`;
+}
+
+function mat4Perspective(fov, asp, n, f){
+  const t = 1 / Math.tan(fov / 2), nf = 1 / (n - f);
+  return new Float32Array([t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)*nf,-1, 0,0,2*f*n*nf,0]);
+}
+function mat4LookAt(eye, tgt){
+  const z0=eye[0]-tgt[0], z1=eye[1]-tgt[1], z2=eye[2]-tgt[2], zl=Math.hypot(z0,z1,z2)||1;
+  const zx=z0/zl, zy=z1/zl, zz=z2/zl;
+  const x0=zz, x1=0, x2=-zx, xl=Math.hypot(x0,x1,x2)||1;
+  const xx=x0/xl, xy=x1/xl, xz=x2/xl;
+  const yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
+  return new Float32Array([xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0, -(xx*eye[0]+xy*eye[1]+xz*eye[2]),-(yx*eye[0]+yy*eye[1]+yz*eye[2]),-(zx*eye[0]+zy*eye[1]+zz*eye[2]),1]);
+}
+function mul4(a,b){
+  const o=new Float32Array(16);
+  for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];
+  return o;
+}
+
+function frame(now){
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.floor(canvas.clientWidth * dpr), h = Math.floor(canvas.clientHeight * dpr);
+  if(canvas.width !== w || canvas.height !== h){ canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  if (idxCount > 0) {
+    const eye = [Math.sin(yaw)*Math.cos(pitch)*dist, targetY + Math.sin(pitch)*dist, Math.cos(yaw)*Math.cos(pitch)*dist];
+    const vp = mul4(mat4Perspective(0.7, w/Math.max(h,1), 0.05, 200), mat4LookAt(eye, [0, targetY, 0]));
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(gl.getUniformLocation(prog, "u_vp"), false, vp);
+    gl.uniform1f(gl.getUniformLocation(prog, "u_time"), now * 0.001);
+    gl.uniform1f(gl.getUniformLocation(prog, "u_wind"), windOn ? 1.0 : 0.0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 48, i * 12); }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.drawElements(gl.TRIANGLES, idxCount, gl.UNSIGNED_INT, 0);
+  }
+  requestAnimationFrame(frame);
+}
+
+let dragging = false, lx = 0, ly = 0;
+canvas.addEventListener("pointerdown", e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+window.addEventListener("pointerup", () => dragging = false);
+window.addEventListener("pointermove", e => {
+  if (!dragging) return;
+  yaw -= (e.clientX - lx) * 0.009;
+  pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - ly) * 0.008));
+  lx = e.clientX; ly = e.clientY;
+});
+canvas.addEventListener("wheel", e => { e.preventDefault(); dist = Math.max(0.8, Math.min(60, dist * (1 + e.deltaY * 0.001))); }, { passive: false });
+
+["seed","scale","age","season","snow","br","lf"].forEach(id => document.getElementById(id).addEventListener("input", updateParams));
+sel.addEventListener("change", () => {
+  const bytes = new TextEncoder().encode(sel.value);
+  const ptr = wasm.wasm_alloc(bytes.length);
+  new Uint8Array(mem.buffer, ptr, bytes.length).set(bytes);
+  wasm.wasm_load_preset(ptr, bytes.length);
+  syncMesh();
+});
+document.getElementById("toggle-sc").addEventListener("click", e => { scOn = !scOn; e.target.textContent = `Space Col: ${scOn?"On":"Off"}`; updateParams(); });
+document.getElementById("toggle-wind").addEventListener("click", e => { windOn = !windOn; e.target.textContent = `Wind: ${windOn?"On":"Off"}`; });
+document.getElementById("dl-glb").addEventListener("click", () => {
+  const len = wasm.wasm_build_glb();
+  const ptr = wasm.wasm_glb_ptr();
+  const blob = new Blob([new Uint8Array(mem.buffer, ptr, len)], { type: "model/gltf-binary" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `${sel.value}.glb`; a.click();
+});
+
+const inst = await WebAssembly.instantiateStreaming(fetch("./tree_wasm.wasm"), {});
+wasm = inst.instance.exports; mem = wasm.memory;
+syncMesh();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

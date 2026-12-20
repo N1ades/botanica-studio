@@ -183,6 +183,69 @@ enum Commands {
         strength: f32,
     },
 
+    /// Analyze VRChat Quest/PC & Game Engine polygon/material/VRAM budget
+    Budget {
+        #[arg(long, default_value = "pc_vrchat")]
+        target: String,
+    },
+
+    /// Pack all textures into a single 1-Draw-Call PBR Atlas + Lightmap UV2
+    Atlas {
+        output_dir: PathBuf,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+    },
+
+    /// Bake an NxN Octahedral Hemisphere Impostor Atlas (Albedo + Normal + Depth + GLB)
+    Octahedral {
+        output_dir: PathBuf,
+        #[arg(long, default_value_t = 8)]
+        grid: u32,
+        #[arg(long, default_value_t = 96)]
+        tile: u32,
+    },
+
+    /// Export LOD0..LOD3 into a SINGLE Binary FBX 7.4 or GLB file
+    LodGroup {
+        output: PathBuf,
+        #[arg(long)]
+        format: Option<String>,
+        #[arg(long)]
+        imposter: bool,
+    },
+
+    /// Inverse procedural fit: evolve 3D tree parameters in <1s from a silhouette image or aspect descriptor
+    Fit {
+        #[arg(long)]
+        image: Option<PathBuf>,
+        #[arg(long, default_value_t = 6.0)]
+        height: f32,
+        #[arg(long)]
+        species: Option<String>,
+        #[arg(long, default_value_t = 0.72)]
+        aspect: f32,
+        #[arg(long, default_value_t = 144)]
+        evals: usize,
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
+
+    /// Generate a complete multi-species biome pack (temperate_forest, japanese_garden, boreal_taiga, savanna_desert, tropical_jungle, winter_alpine)
+    Biome {
+        biome: String,
+        output_dir: PathBuf,
+        #[arg(long, default_value = "glb")]
+        format: String,
+        #[arg(long)]
+        atlas: bool,
+    },
+
+    /// Push active tree live to Studio GUI (:47821), Blender (:9876), or Unity (:8080)
+    Push {
+        #[arg(default_value = "studio")]
+        target: String,
+    },
+
     /// Run randomized 1,000-case verification suite (latency <1ms, zero NaNs, determinism, height law, exports, exact samples)
     Bench {
         #[arg(long, default_value_t = 1000)]
@@ -511,6 +574,64 @@ fn main() {
                         }
                         serde_json::Value::Object(out_obj)
                     }
+                    Commands::Budget { target } => {
+                        let bt = BudgetTarget::parse(target)?;
+                        serde_json::to_value(session.budget_report(Some(bt))).unwrap()
+                    }
+                    Commands::Atlas { output_dir, size } => {
+                        let uv2 = session.generate_lightmap_uv2();
+                        let rep = session.pack_single_atlas(*size, output_dir, None)?;
+                        json!({ "atlas": rep, "lightmap_uv2_triangles": uv2, "budget": session.budget_report(None) })
+                    }
+                    Commands::Octahedral { output_dir, grid, tile } => {
+                        let rep = session.bake_octahedral_imposter(*grid, *tile, output_dir)?;
+                        serde_json::to_value(rep).unwrap()
+                    }
+                    Commands::LodGroup { output, format, imposter } => {
+                        let rep = session.export_lod_group_to(output, format.as_deref(), *imposter)?;
+                        serde_json::to_value(rep).unwrap()
+                    }
+                    Commands::Fit { image, height, species, aspect, evals, export } => {
+                        let rep = if let Some(img) = image {
+                            session.fit_to_silhouette_image(img, *height, species.as_deref(), *evals)?
+                        } else {
+                            let desc = tree_core::fit::SilhouetteDescriptor {
+                                species_hint: species.clone(),
+                                target_height_m: *height,
+                                canopy_aspect: *aspect,
+                                ..Default::default()
+                            };
+                            session.fit_to_descriptor(&desc, *evals)
+                        };
+                        let mut res = json!({ "fit": rep, "status": session.status_json() });
+                        if let Some(ep) = export {
+                            let er = session.export_to(ep, None)?;
+                            res["export"] = serde_json::to_value(er).unwrap();
+                        }
+                        res
+                    }
+                    Commands::Biome { biome, output_dir, format, atlas } => {
+                        TreeSession::generate_biome_pack(biome, output_dir, format, *atlas)?
+                    }
+                    Commands::Push { target } => match target.to_ascii_lowercase().as_str() {
+                        "studio" | "gui" => {
+                            let port = tree_core::live_sync::push_project_live_sync(&session.project)?;
+                            json!({ "target": "studio", "port": port, "name": session.project.name })
+                        }
+                        "blender" => {
+                            let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.glb");
+                            session.export_to(&tmp, Some("glb"))?;
+                            let msg = tree_core::live_sync::push_glb_to_blender(&tmp, &session.project.name)?;
+                            json!({ "target": "blender", "file": tmp.to_string_lossy(), "response": msg })
+                        }
+                        "unity" => {
+                            let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.fbx");
+                            session.export_to(&tmp, Some("fbx"))?;
+                            let msg = tree_core::live_sync::ping_unity_mcp_import(&tmp)?;
+                            json!({ "target": "unity", "file": tmp.to_string_lossy(), "response": msg })
+                        }
+                        other => return Err(format!("Unknown push target '{other}'")),
+                    },
                     Commands::Mcp | Commands::Gui { .. } | Commands::Preset { .. } | Commands::Sample { .. } | Commands::Bench { .. } => unreachable!(),
                 };
                 if let Some(ref sp) = cli.save_project {

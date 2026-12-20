@@ -93,6 +93,9 @@ pub fn run_mcp_stdio() -> io::Result<()> {
                 let t0 = Instant::now();
                 match dispatch_tool(&mut session, name, &args) {
                     Ok((mut payload, maybe_png_b64)) => {
+                        if is_mutating_tool(name) {
+                            tree_core::live_sync::push_project_live_async(&session.project);
+                        }
                         let elapsed_us = t0.elapsed().as_micros() as u64;
                         if let Some(obj) = payload.as_object_mut() {
                             obj.insert("elapsed_us".into(), json!(elapsed_us));
@@ -415,6 +418,11 @@ fn dispatch_tool(
             if let Some(v) = bool_arg(args, "right_hand") { e.right_hand = v; }
             if let Some(v) = bool_arg(args, "flip_u") { e.flip_u = v; }
             if let Some(v) = bool_arg(args, "flip_v") { e.flip_v = v; }
+            if let Some(v) = bool_arg(args, "binary_fbx") { e.binary_fbx = v; }
+            if let Some(v) = bool_arg(args, "embed_textures") { e.embed_textures = v; }
+            if let Some(v) = bool_arg(args, "generate_lightmap_uv2") { e.generate_lightmap_uv2 = v; }
+            if let Some(v) = bool_arg(args, "pack_single_atlas") { e.pack_single_atlas = v; }
+            if let Some(wp) = str_arg(args, "wind_profile") { e.wind_profile = WindExportProfile::parse(wp)?; }
             if let Some(s) = f32_arg(args, "scale") { e.export_scale_xyz = [s, s, s]; }
             Ok((json!({ "export": session.project.export }), None))
         }
@@ -488,8 +496,197 @@ fn dispatch_tool(
             Ok((serde_json::to_value(report).unwrap(), None))
         }
 
+        "tree_set_macro_env" => {
+            if let Some(v) = f32_arg(args, "age") { session.project.macro_env.age = v.clamp(0.0, 1.0); }
+            if let Some(v) = f32_arg(args, "season") { session.project.macro_env.season = v.clamp(0.0, 1.0); }
+            if let Some(v) = f32_arg(args, "snow_amount") { session.project.macro_env.snow_amount = v.clamp(0.0, 1.0); }
+            if let Some(v) = f32_arg(args, "leaf_normal_transfer") { session.project.macro_env.leaf_normal_transfer = v.clamp(0.0, 1.0); }
+            if let Some(v) = f32_arg(args, "collar_weld") { session.project.macro_env.collar_weld = v.clamp(0.0, 1.0); }
+            if let Some(v) = bool_arg(args, "space_colonization") { session.project.space_colonization.enabled = v; }
+            if let Some(env) = str_arg(args, "crown_envelope") {
+                session.project.space_colonization.envelope = CrownEnvelope::parse(env)?;
+            }
+            if let Some(obs) = args.get("add_obstacle").and_then(|v| v.as_object()) {
+                let name = obs.get("name").and_then(|v| v.as_str()).unwrap_or("Obstacle").to_string();
+                let arr3 = |k: &str, def: [f32; 3]| -> [f32; 3] {
+                    obs.get(k).and_then(|v| v.as_array()).and_then(|a| {
+                        if a.len() >= 3 {
+                            Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32, a[2].as_f64()? as f32])
+                        } else { None }
+                    }).unwrap_or(def)
+                };
+                session.project.space_colonization.obstacles.push(ObstacleBox {
+                    name,
+                    center: arr3("center", [1.0, 1.5, 0.0]),
+                    half_extents: arr3("half_extents", [0.4, 1.0, 0.4]),
+                    repel_strength: obs.get("repel_strength").and_then(|v| v.as_f64()).unwrap_or(1.2) as f32,
+                });
+            }
+            if bool_arg(args, "clear_obstacles").unwrap_or(false) {
+                session.project.space_colonization.obstacles.clear();
+            }
+            session.mark_dirty();
+            session.ensure_mesh();
+            Ok((json!({
+                "macro_env": session.project.macro_env,
+                "space_colonization": session.project.space_colonization,
+                "stats": session.mesh.stats,
+            }), None))
+        }
+
+        "tree_budget_report" => {
+            let target = match str_arg(args, "target") {
+                Some(s) => Some(BudgetTarget::parse(s)?),
+                None => None,
+            };
+            let rep = session.budget_report(target);
+            Ok((serde_json::to_value(rep).unwrap(), None))
+        }
+
+        "tree_pack_atlas" => {
+            let out_dir = PathBuf::from(str_arg(args, "output_dir").ok_or("Missing 'output_dir'")?);
+            let size = u32_arg(args, "atlas_size").unwrap_or(1024);
+            let with_uv2 = bool_arg(args, "lightmap_uv2").unwrap_or(true);
+            let uv2_tris = if with_uv2 { session.generate_lightmap_uv2() } else { 0 };
+            let rep = session.pack_single_atlas(size, &out_dir, None)?;
+            Ok((json!({
+                "atlas": rep,
+                "lightmap_uv2_triangles": uv2_tris,
+                "budget": session.budget_report(None),
+            }), None))
+        }
+
+        "tree_bake_octahedral_imposter" => {
+            let out_dir = PathBuf::from(str_arg(args, "output_dir").ok_or("Missing 'output_dir'")?);
+            let grid = u32_arg(args, "grid_size").unwrap_or(8);
+            let tile = u32_arg(args, "tile_px").unwrap_or(96);
+            let rep = session.bake_octahedral_imposter(grid, tile, &out_dir)?;
+            Ok((serde_json::to_value(rep).unwrap(), None))
+        }
+
+        "tree_export_lod_group" => {
+            let out_path = PathBuf::from(str_arg(args, "output_path").ok_or("Missing 'output_path'")?);
+            let fmt = str_arg(args, "format");
+            let inc_imp = bool_arg(args, "include_imposter").unwrap_or(false);
+            if let Some(lv) = u32_arg(args, "levels") {
+                session.project.lod.levels = lv.clamp(1, 3);
+            }
+            let rep = session.export_lod_group_to(&out_path, fmt, inc_imp)?;
+            Ok((serde_json::to_value(rep).unwrap(), None))
+        }
+
+        "tree_fit_silhouette" => {
+            let height_m = f32_arg(args, "target_height_m").unwrap_or(6.0);
+            let evals = usize_arg(args, "eval_budget").unwrap_or(144);
+            let hint = str_arg(args, "species_hint");
+            let rep = if let Some(img_p) = str_arg(args, "image_path") {
+                session.fit_to_silhouette_image(Path::new(img_p), height_m, hint, evals)?
+            } else {
+                let desc = tree_core::fit::SilhouetteDescriptor {
+                    species_hint: hint.map(String::from),
+                    target_height_m: height_m,
+                    canopy_aspect: f32_arg(args, "canopy_aspect").unwrap_or(0.72),
+                    canopy_start_frac: f32_arg(args, "canopy_start_frac").unwrap_or(0.28),
+                    trunk_lean_deg: f32_arg(args, "trunk_lean_deg").unwrap_or(4.0),
+                    density: f32_arg(args, "density").unwrap_or(1.0),
+                };
+                session.fit_to_descriptor(&desc, evals)
+            };
+            Ok((json!({
+                "fit": rep,
+                "status": session.status_json(),
+            }), None))
+        }
+
+        "tree_breed_mutations" => {
+            let count = usize_arg(args, "count").unwrap_or(9).clamp(2, 16);
+            let strength = f32_arg(args, "strength").unwrap_or(0.28);
+            let salt = u32_arg(args, "salt").unwrap_or(1);
+            let variants = tree_core::fit::breed_mutations(&session.project, count, strength, salt);
+            let summaries: Vec<Value> = variants
+                .iter()
+                .enumerate()
+                .map(|(i, vp)| {
+                    let m = tree_core::mesh::generate_tree_mesh(vp);
+                    json!({
+                        "index": i,
+                        "name": vp.name,
+                        "seed": vp.general.seed,
+                        "height_m": m.stats.height_m,
+                        "width_m": m.stats.width_m,
+                        "triangles": m.stats.total_triangles,
+                    })
+                })
+                .collect();
+            if let Some(pick) = usize_arg(args, "select_index") {
+                if let Some(chosen) = variants.get(pick) {
+                    session.project = chosen.clone();
+                    session.mark_dirty();
+                    session.ensure_mesh();
+                }
+            }
+            Ok((json!({ "count": summaries.len(), "variants": summaries }), None))
+        }
+
+        "tree_generate_biome" => {
+            let biome = str_arg(args, "biome").unwrap_or("temperate_forest");
+            let out_dir = PathBuf::from(str_arg(args, "output_dir").ok_or("Missing 'output_dir'")?);
+            let fmt = str_arg(args, "format").unwrap_or("glb");
+            let pack = bool_arg(args, "pack_atlas").unwrap_or(false);
+            let manifest = TreeSession::generate_biome_pack(biome, &out_dir, fmt, pack)?;
+            Ok((manifest, None))
+        }
+
+        "tree_push_live" => {
+            let target = str_arg(args, "target").unwrap_or("studio").to_ascii_lowercase();
+            match target.as_str() {
+                "studio" | "gui" => {
+                    let port = tree_core::live_sync::push_project_live_sync(&session.project)?;
+                    Ok((json!({ "target": "studio", "port": port, "pushed": session.project.name }), None))
+                }
+                "blender" => {
+                    let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.glb");
+                    session.export_to(&tmp, Some("glb"))?;
+                    let msg = tree_core::live_sync::push_glb_to_blender(&tmp, &session.project.name)?;
+                    Ok((json!({ "target": "blender", "file": tmp.to_string_lossy(), "response": msg }), None))
+                }
+                "unity" => {
+                    let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.fbx");
+                    session.export_to(&tmp, Some("fbx"))?;
+                    let msg = tree_core::live_sync::ping_unity_mcp_import(&tmp)?;
+                    Ok((json!({ "target": "unity", "file": tmp.to_string_lossy(), "response": msg }), None))
+                }
+                other => Err(format!("Unknown push target '{other}'. Valid: studio, blender, unity")),
+            }
+        }
+
         _ => Err(format!("Unknown tool '{name}'")),
     }
+}
+
+fn is_mutating_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "tree_load_sample"
+            | "tree_load_preset"
+            | "tree_new"
+            | "tree_open"
+            | "tree_open_component"
+            | "tree_undo"
+            | "tree_redo"
+            | "tree_randomize"
+            | "tree_add_generator"
+            | "tree_generator_action"
+            | "tree_set_parameters"
+            | "tree_set_curve"
+            | "tree_set_texture"
+            | "tree_load_custom_mesh"
+            | "tree_calculate_ao"
+            | "tree_clear_ao"
+            | "tree_set_macro_env"
+            | "tree_fit_silhouette"
+            | "tree_breed_mutations"
+    )
 }
 
 fn tool_def(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
@@ -615,6 +812,61 @@ fn tool_schemas() -> Vec<Value> {
         }), &["output_dir"]),
         tool_def("tree_benchmark", "Run N randomized verification tests (default 1000) checking <1ms latency, zero NaNs, determinism, exact height law, exports, and 1-to-1 sample cache speed.", json!({
             "cases": { "type": "integer" }
+        }), &[]),
+        tool_def("tree_set_macro_env", "Configure Age (0..1), Season (0..1), Snow Amount, Leaf Normal Transfer, Branch Collar Weld, Space Colonization crown envelope, and 3D obstacle avoidance boxes.", json!({
+            "age": { "type": "number" },
+            "season": { "type": "number" },
+            "snow_amount": { "type": "number" },
+            "leaf_normal_transfer": { "type": "number" },
+            "collar_weld": { "type": "number" },
+            "space_colonization": { "type": "boolean" },
+            "crown_envelope": { "type": "string", "enum": ["sphere", "cone", "dome", "bonsai_cloud", "arch"] },
+            "add_obstacle": { "type": "object" },
+            "clear_obstacles": { "type": "boolean" }
+        }), &[]),
+        tool_def("tree_budget_report", "Analyze triangles, draw calls, VRAM MB, and VRChat Quest / VRChat PC / Game Engine performance rank.", json!({
+            "target": { "type": "string", "enum": ["quest_world", "pc_vrchat", "game_standard", "hero_cinematic"] }
+        }), &[]),
+        tool_def("tree_pack_atlas", "Pack all tree textures into a single 1-Draw-Call PBR texture atlas (Diffuse/Normal/Roughness) and generate non-overlapping Lightmap UV2.", json!({
+            "output_dir": { "type": "string" },
+            "atlas_size": { "type": "integer" },
+            "lightmap_uv2": { "type": "boolean" }
+        }), &["output_dir"]),
+        tool_def("tree_bake_octahedral_imposter", "Bake an NxN (default 8x8) Octahedral Hemisphere Impostor Atlas (Albedo + World-Normal + Depth PNGs + 2-triangle GLB billboard + JSON metadata).", json!({
+            "output_dir": { "type": "string" },
+            "grid_size": { "type": "integer" },
+            "tile_px": { "type": "integer" }
+        }), &["output_dir"]),
+        tool_def("tree_export_lod_group", "Export LOD0..LODN (+ optional Imposter) into a SINGLE Binary FBX 7.4 or self-contained GLB file ready for Unity LODGroup, Unreal, and Blender.", json!({
+            "output_path": { "type": "string" },
+            "format": { "type": "string", "enum": ["fbx", "glb"] },
+            "levels": { "type": "integer" },
+            "include_imposter": { "type": "boolean" }
+        }), &["output_path"]),
+        tool_def("tree_fit_silhouette", "Inverse procedural fitting: automatically evolve 3D tree parameters in <1s to match a reference silhouette image PNG or parametric shape descriptor.", json!({
+            "image_path": { "type": "string" },
+            "target_height_m": { "type": "number" },
+            "species_hint": { "type": "string" },
+            "canopy_aspect": { "type": "number" },
+            "canopy_start_frac": { "type": "number" },
+            "trunk_lean_deg": { "type": "number" },
+            "density": { "type": "number" },
+            "eval_budget": { "type": "integer" }
+        }), &[]),
+        tool_def("tree_breed_mutations", "Generate N mutated sibling variations of the active tree (Breed 3x3) and optionally adopt one by select_index.", json!({
+            "count": { "type": "integer" },
+            "strength": { "type": "number" },
+            "salt": { "type": "integer" },
+            "select_index": { "type": "integer" }
+        }), &[]),
+        tool_def("tree_generate_biome", "Generate a complete cohesive multi-species biome asset pack (temperate_forest, japanese_garden, boreal_taiga, savanna_desert, tropical_jungle, winter_alpine) with manifest JSON.", json!({
+            "biome": { "type": "string" },
+            "output_dir": { "type": "string" },
+            "format": { "type": "string", "enum": ["glb", "fbx", "obj"] },
+            "pack_atlas": { "type": "boolean" }
+        }), &["output_dir"]),
+        tool_def("tree_push_live", "Push the active tree live to an open Nyades Tree Studio GUI window (:47821), Blender MCP (:9876), or Unity MCP (:8080).", json!({
+            "target": { "type": "string", "enum": ["studio", "blender", "unity"] }
         }), &[]),
     ]
 }

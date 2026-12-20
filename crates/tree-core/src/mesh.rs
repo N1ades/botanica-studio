@@ -49,6 +49,29 @@ pub struct SubMesh {
     pub texture_translucency: Option<String>,
     pub alpha_test: bool,
     pub double_sided: bool,
+    /// Optional non-overlapping Lightmap UV2 channel (generated on demand for Unity/VRChat Bakery).
+    pub uv2: Vec<[f32; 2]>,
+    /// Optional BVH ray-traced Bent Normals (computed alongside Vertex AO).
+    pub bent_normals: Vec<[f32; 3]>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct BranchAnchor {
+    pub branch_id: u32,
+    pub generator_index: usize,
+    pub origin: [f32; 3],
+    pub mid: [f32; 3],
+    pub tip: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RayPickHit {
+    pub distance: f32,
+    pub world_pos: [f32; 3],
+    pub submesh_index: usize,
+    pub kind: PartKind,
+    pub generator_index: usize,
+    pub branch_id: Option<u32>,
 }
 
 impl SubMesh {
@@ -139,6 +162,7 @@ pub struct TreeMesh {
     pub submeshes: Vec<SubMesh>,
     pub bbox: BoundingBox,
     pub stats: PolygonStats,
+    pub branch_anchors: Vec<BranchAnchor>,
 }
 
 impl Default for TreeMesh {
@@ -147,8 +171,76 @@ impl Default for TreeMesh {
             submeshes: Vec::new(),
             bbox: BoundingBox::empty(),
             stats: PolygonStats::default(),
+            branch_anchors: Vec::new(),
         }
     }
+}
+
+/// Fast ray-vs-TreeMesh picker for interactive 3D viewport selection, branch pruning, and bending.
+pub fn pick_mesh_ray(mesh: &TreeMesh, ray_origin: Vec3, ray_dir: Vec3) -> Option<RayPickHit> {
+    let dir = ray_dir.normalize_or(Vec3::NEG_Z);
+    let mut best: Option<RayPickHit> = None;
+    let mut best_t = f32::INFINITY;
+
+    for (si, sm) in mesh.submeshes.iter().enumerate() {
+        for tri in sm.indices.chunks_exact(3) {
+            let a = Vec3::from_array(sm.vertices[tri[0] as usize].pos);
+            let b = Vec3::from_array(sm.vertices[tri[1] as usize].pos);
+            let c = Vec3::from_array(sm.vertices[tri[2] as usize].pos);
+            let e1 = b - a;
+            let e2 = c - a;
+            let h = dir.cross(e2);
+            let det = e1.dot(h);
+            if det.abs() < 1e-7 {
+                continue;
+            }
+            let inv_det = 1.0 / det;
+            let s = ray_origin - a;
+            let u = s.dot(h) * inv_det;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let q = s.cross(e1);
+            let v = dir.dot(q) * inv_det;
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let t = e2.dot(q) * inv_det;
+            if t > 1e-4 && t < best_t {
+                best_t = t;
+                let wp = ray_origin + dir * t;
+                let branch_id = if sm.kind == PartKind::Branch || sm.kind == PartKind::Branchlet {
+                    mesh.branch_anchors
+                        .iter()
+                        .filter(|ba| ba.generator_index == sm.generator_index)
+                        .min_by(|x, y| {
+                            let dx = dist_point_seg_sq(wp, Vec3::from_array(x.origin), Vec3::from_array(x.tip));
+                            let dy = dist_point_seg_sq(wp, Vec3::from_array(y.origin), Vec3::from_array(y.tip));
+                            dx.total_cmp(&dy)
+                        })
+                        .map(|ba| ba.branch_id)
+                } else {
+                    None
+                };
+                best = Some(RayPickHit {
+                    distance: t,
+                    world_pos: wp.to_array(),
+                    submesh_index: si,
+                    kind: sm.kind,
+                    generator_index: sm.generator_index,
+                    branch_id,
+                });
+            }
+        }
+    }
+    best
+}
+
+#[inline]
+fn dist_point_seg_sq(p: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length_squared()
 }
 
 #[derive(Clone, Debug)]
@@ -226,17 +318,26 @@ fn poly_scale(pct: f32) -> f32 {
 pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
     let t_start = Instant::now();
     let g = &project.general;
+    let me = &project.macro_env;
+    let sc = &project.space_colonization;
+    let sculpt = &project.sculpt;
+    // Macro Age multipliers (age=0.5 is exact 1.0 identity for 100% legacy height-law fidelity)
+    let age_delta = me.age.clamp(0.0, 1.0) - 0.5;
+    let age_len_mult = if age_delta.abs() > 1e-4 { (1.0 + age_delta * 0.90).clamp(0.45, 1.55) } else { 1.0 };
+    let age_rad_mult = if age_delta.abs() > 1e-4 { (1.0 + age_delta * 1.15).clamp(0.40, 1.85) } else { 1.0 };
+    let age_crinkle_add = if age_delta > 0.05 { (age_delta - 0.05) * 24.0 } else { 0.0 };
     // Meters per Tree It length unit: 100 length * 200 scale = 2.000 m -> factor = scale / 10_000.0
-    let unit_m = (g.global_tree_scale.max(1.0)) / 10_000.0;
+    let unit_m = (g.global_tree_scale.max(1.0)) / 10_000.0 * age_len_mult;
     let tree_lod = poly_scale(g.tree_poly_reduction);
     let leaf_lod = poly_scale(g.leaf_poly_reduction);
 
     let mut submeshes: Vec<SubMesh> = Vec::with_capacity(
-        project.trunks.len() + project.branches.len() * 2 + project.leaves.len() + project.meshes.len(),
+        project.trunks.len() + project.branches.len() * 2 + project.leaves.len() + project.meshes.len() + 2,
     );
     let mut trunk_spines: Vec<Spine> = Vec::with_capacity(8);
     let mut branch_spines: Vec<Spine> = Vec::with_capacity(64);
     let mut branchlet_spines: Vec<Spine> = Vec::with_capacity(128);
+    let mut branch_anchors: Vec<BranchAnchor> = Vec::with_capacity(64);
 
     let mut stats = PolygonStats::default();
 
@@ -273,7 +374,7 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
 
             let total_len = (trunk.length + trunk.length_increment * c as f32).max(1.0) * len_mult * unit_m;
             // Radius in meters: matches Tree It's ~1:25..1:40 trunk slenderness at radius=26..30
-            let base_rad = (trunk.radius.max(0.5) * 0.00145) * (g.global_tree_scale / 100.0);
+            let base_rad = (trunk.radius.max(0.5) * 0.00145) * (g.global_tree_scale / 100.0) * age_rad_mult;
 
             let mut origin = Vec3::new(trunk.offset[0], trunk.offset[1], trunk.offset[2]) * unit_m;
             if trunk.position_randomize > 0.0 && trunk.count > 1 {
@@ -302,6 +403,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 turn_deg,
                 twist_deg,
                 phase,
+                age_crinkle_add,
+                &sc.obstacles,
                 &mut rng,
             );
             if show_mesh {
@@ -361,6 +464,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                         rng.range(trunk.turn_min, trunk.turn_max),
                         0.0,
                         rng.f32(),
+                        age_crinkle_add,
+                        &sc.obstacles,
                         &mut rng,
                     );
                     if show_mesh {
@@ -415,6 +520,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 texture_translucency: trunk.texture.translucency.clone(),
                 alpha_test: false,
                 double_sided: false,
+                uv2: Vec::new(),
+                bent_normals: Vec::new(),
             });
         }
     }
@@ -516,8 +623,12 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
             };
 
             let origin = anchor.pos + radial * (anchor.radius * 0.6 + br.attachment_offset * unit_m * 0.1);
+            let branch_id = ((bi as u32) << 16) | (c & 0xFFFF);
+            if sculpt.pruned_branch_ids.contains(&branch_id) {
+                continue;
+            }
             let phase = rng.f32();
-            let b_spine = build_branch_spine(
+            let mut b_spine = build_branch_spine(
                 bi,
                 origin,
                 dir,
@@ -527,10 +638,33 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 segs,
                 br,
                 phase,
+                age_crinkle_add,
+                &sc.obstacles,
                 &mut rng,
             );
+            // Apply non-destructive manual 3D viewport bend override if present
+            if let Some(ov) = sculpt.bend_overrides.iter().find(|b| b.branch_id == branch_id) {
+                let delta = Vec3::from_array(ov.delta_xyz);
+                for node in &mut b_spine.nodes {
+                    let w = node.t * node.t;
+                    node.pos += delta * w;
+                }
+            }
+            if let (Some(first), Some(last)) = (b_spine.nodes.first(), b_spine.nodes.last()) {
+                let mid = b_spine.nodes[b_spine.nodes.len() / 2].pos;
+                branch_anchors.push(BranchAnchor {
+                    branch_id,
+                    generator_index: bi,
+                    origin: first.pos.to_array(),
+                    mid: mid.to_array(),
+                    tip: last.pos.to_array(),
+                });
+            }
 
             if show_br {
+                let collar_flare = if br.flare_weld { (0.20 + me.collar_weld * 0.48).clamp(0.0, 0.85) } else { me.collar_weld * 0.35 };
+                let collar_rad = (br.flare_radius / 100.0).max(me.collar_weld * 0.65);
+                let v_before = verts.len();
                 emit_tube_mesh(
                     &b_spine.nodes,
                     sides,
@@ -541,9 +675,9 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                     br.scale_v / 100.0,
                     br.scroll_u / 100.0,
                     br.scroll_v / 100.0,
-                    if br.flare_weld { 0.2 } else { 0.0 },
+                    collar_flare,
                     0.0,
-                    br.flare_radius / 100.0,
+                    collar_rad,
                     0.0,
                     1.0,
                     &Curve::flare_base(),
@@ -558,6 +692,16 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                     &mut verts,
                     &mut idxs,
                 );
+                // Smooth parent normal blending at collar base ring (ring 0) for seamless bark lighting
+                if me.collar_weld > 0.05 {
+                    let ring_len = (sides + 1).min(verts.len().saturating_sub(v_before));
+                    let weld_w = (me.collar_weld * 0.65).clamp(0.0, 0.75);
+                    for vi in v_before..(v_before + ring_len) {
+                        let vn = Vec3::from_array(verts[vi].normal);
+                        let blended = vn.lerp(radial, weld_w).normalize_or(vn);
+                        verts[vi].normal = blended.to_array();
+                    }
+                }
             }
 
             // Branchlets attached along this branch
@@ -584,6 +728,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                         bl_segs,
                         br,
                         rng.f32(),
+                        age_crinkle_add * 0.5,
+                        &sc.obstacles,
                         &mut rng,
                     );
                     if show_bl {
@@ -641,6 +787,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 texture_translucency: br.texture.translucency.clone(),
                 alpha_test: false,
                 double_sided: false,
+                uv2: Vec::new(),
+                bent_normals: Vec::new(),
             });
         }
         if show_bl && !bl_idxs.is_empty() {
@@ -658,6 +806,101 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 texture_translucency: br.texture.translucency.clone(),
                 alpha_test: false,
                 double_sided: false,
+                uv2: Vec::new(),
+                bent_normals: Vec::new(),
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 2B. SPACE COLONIZATION CROWN & FREEHAND DRAWN BRANCH SPLINES
+    // ------------------------------------------------------------------
+    if sc.enabled && g.show_branches && project.show_only_generator.is_none() {
+        let mut sc_rng = Rng::from_seed_pair(g.seed, 0x7700);
+        let root_tip = trunk_spines
+            .first()
+            .and_then(|s| s.nodes.last())
+            .map(|n| (n.pos, n.radius))
+            .unwrap_or((Vec3::new(0.0, sc.envelope_offset_y * 0.6, 0.0), 0.06));
+        let (sc_spines, sc_verts, sc_idxs) = build_space_colonization_network(
+            sc,
+            root_tip.0,
+            root_tip.1.max(0.02),
+            project.branches.first().map(|b| b.bark_color).unwrap_or([0.38, 0.30, 0.23]),
+            &mut sc_rng,
+        );
+        if !sc_idxs.is_empty() {
+            stats.branch_triangles += sc_idxs.len() / 3;
+            stats.actual_branches += sc_spines.len();
+            branch_spines.extend(sc_spines);
+            let bark_tex = project.trunks.first().map(|t| t.texture.clone()).unwrap_or_default();
+            submeshes.push(SubMesh {
+                name: "Space Colonization Canopy".into(),
+                kind: PartKind::Branch,
+                generator_index: 0,
+                vertices: sc_verts,
+                indices: sc_idxs,
+                base_color: project.trunks.first().map(|t| t.bark_color).unwrap_or([0.38, 0.30, 0.23]),
+                texture_diffuse: bark_tex.diffuse,
+                texture_normal: bark_tex.normal,
+                texture_roughness: bark_tex.roughness,
+                texture_translucency: bark_tex.translucency,
+                alpha_test: false,
+                double_sided: false,
+                uv2: Vec::new(),
+                bent_normals: Vec::new(),
+            });
+        }
+    }
+
+    if !sculpt.drawn_splines.is_empty() && g.show_branches {
+        let mut draw_rng = Rng::from_seed_pair(g.seed, 0x8800);
+        let mut d_verts = Vec::new();
+        let mut d_idxs = Vec::new();
+        let bark_col = project.trunks.first().map(|t| t.bark_color).unwrap_or([0.40, 0.32, 0.24]);
+        for ds in &sculpt.drawn_splines {
+            if ds.points.len() < 2 {
+                continue;
+            }
+            let mut nodes = Vec::with_capacity(ds.points.len());
+            let mut prev_n = Vec3::X;
+            for (i, pt) in ds.points.iter().enumerate() {
+                let p = Vec3::from_array(*pt);
+                let t = i as f32 / (ds.points.len() - 1) as f32;
+                let tang = if i + 1 < ds.points.len() {
+                    (Vec3::from_array(ds.points[i + 1]) - p).normalize_or(Vec3::Y)
+                } else {
+                    (p - Vec3::from_array(ds.points[i - 1])).normalize_or(Vec3::Y)
+                };
+                let (tt, nn, bb) = safe_frame(tang, prev_n);
+                prev_n = nn;
+                let r = (ds.base_radius + (ds.tip_radius - ds.base_radius) * t).max(0.004);
+                nodes.push(SpineNode { pos: p, tangent: tt, normal: nn, binormal: bb, radius: r, t });
+            }
+            emit_tube_mesh(
+                &nodes, 8, 0, EndCapMode::Tapered, false, 1.0, 1.0, 0.0, 0.0,
+                0.25, 0.0, 0.35, 0.0, 1.0, &Curve::flare_base(), 0.0, 1.0, 0.0, 0.0,
+                bark_col, draw_rng.f32(), 0.35, &mut draw_rng, &mut d_verts, &mut d_idxs,
+            );
+            branch_spines.push(Spine { layer: 0, nodes, phase: draw_rng.f32() });
+        }
+        if !d_idxs.is_empty() {
+            let bark_tex = project.trunks.first().map(|t| t.texture.clone()).unwrap_or_default();
+            submeshes.push(SubMesh {
+                name: "Sculpted Branches".into(),
+                kind: PartKind::Branch,
+                generator_index: 0,
+                vertices: d_verts,
+                indices: d_idxs,
+                base_color: bark_col,
+                texture_diffuse: bark_tex.diffuse,
+                texture_normal: bark_tex.normal,
+                texture_roughness: bark_tex.roughness,
+                texture_translucency: bark_tex.translucency,
+                alpha_test: false,
+                double_sided: false,
+                uv2: Vec::new(),
+                bent_normals: Vec::new(),
             });
         }
     }
@@ -682,7 +925,18 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
         if !leaf.visible || leaf.count == 0 || !g.show_leaves || !is_gen_allowed(TabKind::Leaf, li) {
             continue;
         }
-        let target_count = ((leaf.count as f32 * leaf_lod).round() as usize).max(1);
+        // Macro Season leaf retention & tint shift (season=0.35 is exact summer neutral)
+        let season = me.season.clamp(0.0, 1.0);
+        let winter_drop = if season > 0.65 { ((season - 0.65) / 0.35).clamp(0.0, 0.94) } else { 0.0 };
+        let effective_leaf_lod = (leaf_lod * (1.0 - winter_drop)).max(if winter_drop > 0.88 { 0.0 } else { 0.05 });
+        let target_count = if effective_leaf_lod <= 0.001 {
+            0
+        } else {
+            ((leaf.count as f32 * effective_leaf_lod).round() as usize).max(1)
+        };
+        if target_count == 0 {
+            continue;
+        }
         let mut rng = Rng::from_seed_pair(g.seed ^ leaf.seed, 0x3000 + li as u32);
 
         let host_spines: Vec<&Spine> = match leaf.attachment {
@@ -788,7 +1042,7 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
             right = r2.normalize_or(Vec3::X);
             up = u2.normalize_or(Vec3::Y);
 
-            let tint = if !palette.is_empty() {
+            let mut tint = if !palette.is_empty() {
                 let c = palette[rng.usize_range(palette.len())];
                 // Blend palette color with leaf tint
                 [
@@ -804,13 +1058,36 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                     (leaf.color_tint[2] * jitter).clamp(0.0, 1.0),
                 ]
             };
+            // Seasonal chromatic shift (0.0 Spring -> 0.35 Summer neutral -> 0.72 Autumn -> 1.0 Winter)
+            if (season - 0.35).abs() > 0.02 {
+                if season < 0.35 {
+                    let sp = ((0.35 - season) / 0.35).clamp(0.0, 1.0);
+                    let spring_col = if rng.f32() < 0.22 { [0.98, 0.78, 0.86] } else { [0.56, 0.82, 0.34] };
+                    for ch in 0..3 {
+                        tint[ch] = tint[ch] + (spring_col[ch] - tint[ch]) * (sp * 0.55);
+                    }
+                } else if season < 0.85 {
+                    let au = ((season - 0.35) / 0.42).clamp(0.0, 1.0);
+                    let aut_palette = [[0.92, 0.62, 0.16], [0.86, 0.32, 0.12], [0.76, 0.18, 0.14], [0.95, 0.76, 0.22]];
+                    let pick = aut_palette[rng.usize_range(aut_palette.len())];
+                    for ch in 0..3 {
+                        tint[ch] = tint[ch] + (pick[ch] - tint[ch]) * (au * 0.88);
+                    }
+                } else {
+                    let wi = ((season - 0.85) / 0.15).clamp(0.0, 1.0);
+                    for ch in 0..3 {
+                        tint[ch] = tint[ch] + (0.78 - tint[ch]) * (wi * 0.65);
+                    }
+                }
+            }
 
+            let crown_n = (origin - canopy_center).normalize_or(Vec3::Y);
             let smooth_n = match leaf.smoothing_orientation {
-                SmoothingOrientation::Tree => (origin - canopy_center).normalize_or(Vec3::Y),
+                SmoothingOrientation::Tree => crown_n,
                 SmoothingOrientation::Branch => (origin - host.nodes[0].pos).normalize_or(Vec3::Y),
-                SmoothingOrientation::Leaf => up,
+                SmoothingOrientation::Leaf => if me.leaf_normal_transfer > 0.01 { crown_n } else { up },
             };
-            let smooth_w = (leaf.smoothing / 100.0).clamp(0.0, 1.0);
+            let smooth_w = (leaf.smoothing / 100.0).max(me.leaf_normal_transfer).clamp(0.0, 1.0);
             let frame_x = rng.usize_range(leaf.frames_x.max(1) as usize) as f32;
             let frame_y = rng.usize_range(leaf.frames_y.max(1) as usize) as f32;
 
@@ -859,6 +1136,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 texture_translucency: leaf.texture.translucency.clone(),
                 alpha_test: leaf.alpha_test,
                 double_sided: leaf.back_faces != BackFaceMode::SingleSided,
+                uv2: Vec::new(),
+                bent_normals: Vec::new(),
             });
         }
     }
@@ -945,6 +1224,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 texture_translucency: mg.texture.translucency.clone(),
                 alpha_test: mg.alpha_test,
                 double_sided: mg.double_sided,
+                uv2: Vec::new(),
+                bent_normals: Vec::new(),
             });
         }
     }
@@ -968,6 +1249,7 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
     let scl = Vec3::new(g.scale_xyz[0] / 100.0, g.scale_xyz[1] / 100.0, g.scale_xyz[2] / 100.0);
     let tr = Vec3::from_array(g.position_offset) * unit_m;
 
+    let snow = me.snow_amount.clamp(0.0, 1.0);
     let mut bbox = BoundingBox::empty();
     for sm in &mut submeshes {
         if has_xform {
@@ -976,6 +1258,20 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 let n = (rot_q * Vec3::from_array(v.normal)).normalize_or(Vec3::Y);
                 v.pos = p.to_array();
                 v.normal = n.to_array();
+                if snow > 0.01 {
+                    let up_mask = ((v.normal[1] - 0.35) / 0.45).clamp(0.0, 1.0) * snow;
+                    v.color[0] = v.color[0] + (0.94 - v.color[0]) * up_mask;
+                    v.color[1] = v.color[1] + (0.96 - v.color[1]) * up_mask;
+                    v.color[2] = v.color[2] + (1.00 - v.color[2]) * up_mask;
+                }
+                bbox.include(v.pos);
+            }
+        } else if snow > 0.01 {
+            for v in &mut sm.vertices {
+                let up_mask = ((v.normal[1] - 0.35) / 0.45).clamp(0.0, 1.0) * snow;
+                v.color[0] = v.color[0] + (0.94 - v.color[0]) * up_mask;
+                v.color[1] = v.color[1] + (0.96 - v.color[1]) * up_mask;
+                v.color[2] = v.color[2] + (1.00 - v.color[2]) * up_mask;
                 bbox.include(v.pos);
             }
         } else {
@@ -997,7 +1293,243 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
         submeshes,
         bbox,
         stats,
+        branch_anchors,
     }
+}
+
+fn obstacle_repel(pos: Vec3, obstacles: &[ObstacleBox]) -> Vec3 {
+    let mut push = Vec3::ZERO;
+    for ob in obstacles {
+        let c = Vec3::from_array(ob.center);
+        let h = Vec3::from_array(ob.half_extents).max(Vec3::splat(0.05));
+        let rel = pos - c;
+        let clamped = rel.clamp(-h, h);
+        let diff = rel - clamped;
+        let dist = diff.length();
+        let margin = 0.35;
+        if dist < margin {
+            let dir = if dist > 1e-4 {
+                diff / dist
+            } else {
+                // Inside box: push out along nearest face normal
+                let ox = h.x - rel.x.abs();
+                let oy = h.y - rel.y.abs();
+                let oz = h.z - rel.z.abs();
+                if ox <= oy && ox <= oz {
+                    Vec3::new(rel.x.signum().max(-1.0), 0.0, 0.0)
+                } else if oy <= oz {
+                    Vec3::new(0.0, rel.y.signum().max(-1.0), 0.0)
+                } else {
+                    Vec3::new(0.0, 0.0, rel.z.signum().max(-1.0))
+                }
+            };
+            push += dir * ((1.0 - dist / margin) * ob.repel_strength * 0.65);
+        }
+    }
+    push
+}
+
+/// True Runions et al. 3D Space Colonization crown generator with custom envelopes & obstacle avoidance.
+fn build_space_colonization_network(
+    cfg: &SpaceColonizationSettings,
+    root_pos: Vec3,
+    root_radius: f32,
+    bark_color: [f32; 3],
+    rng: &mut Rng,
+) -> (Vec<Spine>, Vec<Vertex>, Vec<u32>) {
+    let n_attr = cfg.attractor_count.clamp(24, 600) as usize;
+    let r_env = cfg.envelope_radius.clamp(0.3, 12.0);
+    let h_env = cfg.envelope_height.clamp(0.3, 16.0);
+    let cy = cfg.envelope_offset_y.max(root_pos.y * 0.6);
+
+    let mut attractors: Vec<Vec3> = Vec::with_capacity(n_attr);
+    let mut tries = 0usize;
+    while attractors.len() < n_attr && tries < n_attr * 8 {
+        tries += 1;
+        let u = rng.signed();
+        let v = rng.signed();
+        let w = rng.signed();
+        let cand = match cfg.envelope {
+            CrownEnvelope::Sphere => {
+                let p = Vec3::new(u, v, w);
+                if p.length_squared() > 1.0 { continue; }
+                Vec3::new(p.x * r_env, cy + p.y * h_env * 0.5, p.z * r_env)
+            }
+            CrownEnvelope::Cone => {
+                let y01 = rng.f32();
+                let r_at = r_env * (1.0 - y01 * 0.88);
+                let ang = rng.f32() * TAU;
+                let rr = rng.f32().sqrt() * r_at;
+                Vec3::new(ang.cos() * rr, cy - h_env * 0.4 + y01 * h_env, ang.sin() * rr)
+            }
+            CrownEnvelope::Dome => {
+                let p = Vec3::new(u, rng.f32(), w);
+                if p.x * p.x + p.z * p.z + p.y * p.y * 0.6 > 1.0 { continue; }
+                Vec3::new(p.x * r_env * 1.15, cy + p.y * h_env * 0.65, p.z * r_env * 1.15)
+            }
+            CrownEnvelope::BonsaiCloud => {
+                let pad = rng.usize_range(3);
+                let pad_c = match pad {
+                    0 => Vec3::new(-r_env * 0.55, cy - h_env * 0.15, 0.15),
+                    1 => Vec3::new(r_env * 0.52, cy + h_env * 0.08, -0.12),
+                    _ => Vec3::new(0.0, cy + h_env * 0.35, 0.0),
+                };
+                let ang = rng.f32() * TAU;
+                let rr = rng.f32().sqrt() * r_env * 0.52;
+                pad_c + Vec3::new(ang.cos() * rr, rng.signed() * h_env * 0.16, ang.sin() * rr)
+            }
+            CrownEnvelope::Arch => {
+                let x = rng.signed() * r_env * 1.25;
+                let arch_y = cy + (1.0 - (x / (r_env * 1.25)).powi(2)).max(0.0) * h_env * 0.55;
+                Vec3::new(x, arch_y + rng.signed() * h_env * 0.18, rng.signed() * r_env * 0.45)
+            }
+        };
+        if !cfg.obstacles.is_empty() && obstacle_repel(cand, &cfg.obstacles).length_squared() > 0.08 {
+            continue;
+        }
+        attractors.push(cand);
+    }
+
+    struct ScNode {
+        pos: Vec3,
+        parent: Option<usize>,
+        dir: Vec3,
+        children: usize,
+        depth: u32,
+        radius: f32,
+    }
+
+    let mut nodes: Vec<ScNode> = vec![ScNode {
+        pos: root_pos,
+        parent: None,
+        dir: Vec3::Y,
+        children: 0,
+        depth: 0,
+        radius: root_radius,
+    }];
+
+    let inf_sq = cfg.influence_dist.max(0.2).powi(2);
+    let kill_sq = cfg.kill_dist.clamp(0.05, cfg.influence_dist * 0.8).powi(2);
+    let step = cfg.step_len.clamp(0.04, 0.6);
+
+    for _iter in 0..48 {
+        if attractors.is_empty() || nodes.len() > 750 {
+            break;
+        }
+        let mut pull_sum = vec![Vec3::ZERO; nodes.len()];
+        let mut pull_cnt = vec![0u32; nodes.len()];
+
+        attractors.retain(|&att| {
+            let mut best_idx = None;
+            let mut best_d2 = inf_sq;
+            for (ni, nd) in nodes.iter().enumerate() {
+                let d2 = nd.pos.distance_squared(att);
+                if d2 < kill_sq {
+                    return false;
+                }
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_idx = Some(ni);
+                }
+            }
+            if let Some(bi) = best_idx {
+                let d = (att - nodes[bi].pos).normalize_or(Vec3::Y);
+                pull_sum[bi] += d;
+                pull_cnt[bi] += 1;
+            }
+            true
+        });
+
+        let cur_len = nodes.len();
+        let mut grew = false;
+        for ni in 0..cur_len {
+            if pull_cnt[ni] == 0 {
+                continue;
+            }
+            let mut dir = (pull_sum[ni] / pull_cnt[ni] as f32 + nodes[ni].dir * 0.25).normalize_or(Vec3::Y);
+            if !cfg.obstacles.is_empty() {
+                dir = (dir + obstacle_repel(nodes[ni].pos + dir * step, &cfg.obstacles)).normalize_or(dir);
+            }
+            let next_pos = nodes[ni].pos + dir * step;
+            let depth = nodes[ni].depth + 1;
+            nodes[ni].children += 1;
+            nodes.push(ScNode {
+                pos: next_pos,
+                parent: Some(ni),
+                dir,
+                children: 0,
+                depth,
+                radius: 0.004,
+            });
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    // Pipe-model Leonardo da Vinci radius back-propagation from tips to root
+    let mut pipe = vec![0.0f32; nodes.len()];
+    for i in (0..nodes.len()).rev() {
+        let tip_r = 0.0045f32;
+        if pipe[i] == 0.0 {
+            pipe[i] = tip_r * tip_r;
+        }
+        let r = pipe[i].sqrt().min(root_radius);
+        nodes[i].radius = r;
+        if let Some(p) = nodes[i].parent {
+            pipe[p] += pipe[i] * 0.92;
+        }
+    }
+
+    // Extract chains from tips back to junctions and emit tubes + spines
+    let mut visited = vec![false; nodes.len()];
+    let mut spines = Vec::new();
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let mut tip_indices: Vec<usize> = (1..nodes.len()).filter(|&i| nodes[i].children == 0).collect();
+    tip_indices.sort_by_key(|&i| std::cmp::Reverse(nodes[i].depth));
+
+    for tip in tip_indices {
+        let mut chain = Vec::new();
+        let mut cur = Some(tip);
+        while let Some(ci) = cur {
+            chain.push(ci);
+            if visited[ci] {
+                break;
+            }
+            visited[ci] = true;
+            cur = nodes[ci].parent;
+        }
+        if chain.len() < 2 {
+            continue;
+        }
+        chain.reverse();
+        let mut snodes = Vec::with_capacity(chain.len());
+        let mut prev_n = Vec3::X;
+        for (k, &ni) in chain.iter().enumerate() {
+            let t = k as f32 / (chain.len() - 1) as f32;
+            let (tt, nn, bb) = safe_frame(nodes[ni].dir, prev_n);
+            prev_n = nn;
+            snodes.push(SpineNode {
+                pos: nodes[ni].pos,
+                tangent: tt,
+                normal: nn,
+                binormal: bb,
+                radius: nodes[ni].radius,
+                t,
+            });
+        }
+        let phase = rng.f32();
+        emit_tube_mesh(
+            &snodes, 6, 0, EndCapMode::Tapered, false, 1.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 1.0, &Curve::constant(0.0), 0.0, 1.0, 0.0, 0.0,
+            bark_color, phase, 0.45, rng, &mut verts, &mut idxs,
+        );
+        spines.push(Spine { layer: 0, nodes: snodes, phase });
+    }
+
+    (spines, verts, idxs)
 }
 
 fn rotate_around_axis(v: Vec3, axis: Vec3, angle_rad: f32) -> Vec3 {
@@ -1018,6 +1550,8 @@ fn build_trunk_spine(
     turn_deg: f32,
     twist_deg: f32,
     phase: f32,
+    age_crinkle_add: f32,
+    obstacles: &[ObstacleBox],
     rng: &mut Rng,
 ) -> Spine {
     let mut nodes = Vec::with_capacity(segs + 1);
@@ -1050,9 +1584,16 @@ fn build_trunk_spine(
         next_dir = rotate_around_axis(next_dir, norm, bend_step * bc);
         next_dir = rotate_around_axis(next_dir, binorm, turn_step * tc);
 
-        if trunk.crinkliness > 0.01 {
-            let ca = (trunk.crinkliness / 100.0) * 0.25 * trunk.crinkliness_curve.sample(t);
+        let eff_crinkle = trunk.crinkliness + age_crinkle_add;
+        if eff_crinkle > 0.01 {
+            let ca = (eff_crinkle / 100.0) * 0.25 * trunk.crinkliness_curve.sample(t);
             next_dir = (next_dir + norm * (rng.signed() * ca * (trunk.crinkliness_x / 10.0)) + binorm * (rng.signed() * ca * (trunk.crinkliness_z / 10.0))).normalize_or(next_dir);
+        }
+        if !obstacles.is_empty() {
+            let rep = obstacle_repel(pos + next_dir * step_len, obstacles);
+            if rep.length_squared() > 1e-6 {
+                next_dir = (next_dir + rep).normalize_or(next_dir);
+            }
         }
         if trunk.sine.abs() > 0.01 {
             let sw = (t * trunk.sine_freq * TAU).sin() * (trunk.sine / 100.0) * 0.25;
@@ -1095,6 +1636,8 @@ fn build_branch_spine(
     segs: usize,
     br: &BranchGenerator,
     phase: f32,
+    age_crinkle_add: f32,
+    obstacles: &[ObstacleBox],
     rng: &mut Rng,
 ) -> Spine {
     let mut nodes = Vec::with_capacity(segs + 1);
@@ -1123,9 +1666,16 @@ fn build_branch_spine(
         next_dir = rotate_around_axis(next_dir, norm, bend_step * br.bend_curve.sample(t));
         next_dir = rotate_around_axis(next_dir, binorm, turn_step * br.turn_curve.sample(t));
 
-        if br.crinkliness > 0.01 {
-            let ca = (br.crinkliness / 100.0) * 0.25 * br.crinkliness_curve.sample(t);
+        let eff_crinkle = br.crinkliness + age_crinkle_add;
+        if eff_crinkle > 0.01 {
+            let ca = (eff_crinkle / 100.0) * 0.25 * br.crinkliness_curve.sample(t);
             next_dir = (next_dir + norm * (rng.signed() * ca) + binorm * (rng.signed() * ca)).normalize_or(next_dir);
+        }
+        if !obstacles.is_empty() {
+            let rep = obstacle_repel(pos + next_dir * step_len, obstacles);
+            if rep.length_squared() > 1e-6 {
+                next_dir = (next_dir + rep).normalize_or(next_dir);
+            }
         }
         if br.gravity.abs() > 0.01 {
             let gw = (br.gravity / 100.0) * 0.20 * br.gravity_curve.sample(t);

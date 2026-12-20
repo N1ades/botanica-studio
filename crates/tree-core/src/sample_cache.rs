@@ -220,6 +220,8 @@ pub fn load_binary_mesh(path: &Path) -> Result<TreeMesh, String> {
             texture_translucency,
             alpha_test,
             double_sided,
+            uv2: Vec::new(),
+            bent_normals: Vec::new(),
         });
     }
 
@@ -233,6 +235,7 @@ pub fn load_binary_mesh(path: &Path) -> Result<TreeMesh, String> {
         submeshes,
         bbox,
         stats,
+        branch_anchors: Vec::new(),
     })
 }
 
@@ -434,6 +437,8 @@ pub fn import_treeit_obj_to_mesh(obj_path: &Path, scale_to_meters: f32) -> Resul
             texture_translucency: tex_trans,
             alpha_test: kind == PartKind::Leaf,
             double_sided: kind == PartKind::Leaf,
+            uv2: Vec::new(),
+            bent_normals: Vec::new(),
         });
     }
 
@@ -447,6 +452,7 @@ pub fn import_treeit_obj_to_mesh(obj_path: &Path, scale_to_meters: f32) -> Resul
         submeshes,
         bbox,
         stats,
+        branch_anchors: Vec::new(),
     })
 }
 
