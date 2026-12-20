@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! `botanica-studio`: Native Rust 3D Botanica Studio in the Apple Liquid Glass design system.
 //! Features:
 //!   - Real-time OpenGL 3.3 PBR + Normal Mapping + Leaf SSS + 1536px PCF Shadow Map + Ground Shadow Catcher
@@ -2735,6 +2736,12 @@ impl eframe::App for BotanicaStudioApp {
         self.handle_shortcuts(ctx);
 
         let screen = ctx.screen_rect();
+        // Self-heal collapsed/tiny persisted window geometries (e.g. from legacy headless sessions)
+        if self.batch_jobs.is_empty() && (screen.width() < 920.0 || screen.height() < 580.0) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1380.0, 860.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(90.0, 50.0)));
+            ctx.request_repaint();
+        }
         let pad = 12.0;
         let sidebar_w = 216.0;
         let header_h = 56.0;
@@ -3141,6 +3148,16 @@ impl eframe::App for BotanicaStudioApp {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        // Attach to parent console when invoked from a terminal without ever spawning a blank console window.
+        unsafe extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        unsafe {
+            let _ = AttachConsole(0xFFFF_FFFF);
+        }
+    }
     let launch = parse_launch_args();
     let mut vp = egui::ViewportBuilder::default()
         .with_title("Botanica Studio")
