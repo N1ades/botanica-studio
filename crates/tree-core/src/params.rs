@@ -12,6 +12,7 @@ pub enum TabKind {
     Trunk,
     Branch,
     Leaf,
+    Vine,
     Mesh,
 }
 
@@ -20,10 +21,11 @@ impl TabKind {
         match s.trim().to_ascii_lowercase().as_str() {
             "tree" | "general" => Ok(Self::Tree),
             "trunk" | "trunks" => Ok(Self::Trunk),
-            "branch" | "branches" | "twig" | "twigs" | "roots" | "knots" => Ok(Self::Branch),
-            "leaf" | "leaves" | "frond" | "flower" => Ok(Self::Leaf),
+            "branch" | "branches" | "twig" | "twigs" | "roots" | "knots" | "bush" | "shrub" | "hedge" => Ok(Self::Branch),
+            "leaf" | "leaves" | "frond" | "flower" | "flowers" => Ok(Self::Leaf),
+            "vine" | "vines" | "ivy" | "liana" | "lianas" | "creeper" | "wisteria" | "moss" => Ok(Self::Vine),
             "mesh" | "meshes" => Ok(Self::Mesh),
-            _ => Err(format!("Unknown tab '{s}'. Valid: tree, trunk, branch, leaf, mesh")),
+            _ => Err(format!("Unknown tab '{s}'. Valid: tree, trunk, branch, leaf, vine, mesh")),
         }
     }
 
@@ -33,6 +35,7 @@ impl TabKind {
             Self::Trunk => "trunk",
             Self::Branch => "branch",
             Self::Leaf => "leaf",
+            Self::Vine => "vine",
             Self::Mesh => "mesh",
         }
     }
@@ -49,6 +52,15 @@ pub enum GeneratorAddKind {
     Leaf,
     Frond,
     Flower,
+    Vine,
+    Ivy,
+    Liana,
+    HangingMoss,
+    Wisteria,
+    Bush,
+    Hedge,
+    RoseBush,
+    Wildflowers,
     Mesh,
 }
 
@@ -62,10 +74,19 @@ impl GeneratorAddKind {
             "knot" | "knots" => Ok(Self::Knots),
             "leaf" | "leaves" => Ok(Self::Leaf),
             "frond" | "fronds" => Ok(Self::Frond),
-            "flower" | "flowers" => Ok(Self::Flower),
+            "flower" | "flowers" | "blossom" => Ok(Self::Flower),
+            "vine" | "vines" | "creeper" => Ok(Self::Vine),
+            "ivy" | "climbing_ivy" => Ok(Self::Ivy),
+            "liana" | "lianas" => Ok(Self::Liana),
+            "hanging_moss" | "moss" => Ok(Self::HangingMoss),
+            "wisteria" => Ok(Self::Wisteria),
+            "bush" | "shrub" => Ok(Self::Bush),
+            "hedge" | "boxwood" => Ok(Self::Hedge),
+            "rose_bush" | "roses" | "rose" => Ok(Self::RoseBush),
+            "wildflowers" | "meadow" => Ok(Self::Wildflowers),
             "mesh" | "meshes" => Ok(Self::Mesh),
             _ => Err(format!(
-                "Unknown generator kind '{s}'. Valid: trunk, branch, twig, roots, knots, leaf, frond, flower, mesh"
+                "Unknown generator kind '{s}'. Valid: trunk, branch, twig, roots, knots, leaf, frond, flower, vine, ivy, liana, hanging_moss, wisteria, bush, hedge, rose_bush, wildflowers, mesh"
             )),
         }
     }
@@ -521,6 +542,301 @@ pub enum LeafKind {
     Flower,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowerStyle {
+    #[default]
+    Card,
+    Rose,
+    Lily,
+    Daisy,
+    Lotus,
+    Sunflower,
+    Hydrangea,
+    Tulip,
+    Wisteria,
+    Bell,
+}
+
+impl FlowerStyle {
+    pub const ALL: &'static [&'static str] = &[
+        "Card", "Rose", "Lily", "Daisy", "Lotus", "Sunflower", "Hydrangea", "Tulip", "Wisteria", "Bell",
+    ];
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Card => "Card",
+            Self::Rose => "Rose",
+            Self::Lily => "Lily",
+            Self::Daisy => "Daisy",
+            Self::Lotus => "Lotus",
+            Self::Sunflower => "Sunflower",
+            Self::Hydrangea => "Hydrangea",
+            Self::Tulip => "Tulip",
+            Self::Wisteria => "Wisteria",
+            Self::Bell => "Bell",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "card" | "flat" | "0" => Ok(Self::Card),
+            "rose" | "1" => Ok(Self::Rose),
+            "lily" | "2" => Ok(Self::Lily),
+            "daisy" | "3" => Ok(Self::Daisy),
+            "lotus" | "4" => Ok(Self::Lotus),
+            "sunflower" | "5" => Ok(Self::Sunflower),
+            "hydrangea" | "6" => Ok(Self::Hydrangea),
+            "tulip" | "7" => Ok(Self::Tulip),
+            "wisteria" | "8" => Ok(Self::Wisteria),
+            "bell" | "bluebell" | "wildflower" | "9" => Ok(Self::Bell),
+            _ => Err(format!("Unknown flower_style '{s}'")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VineMode {
+    #[default]
+    HelicalClimb,
+    HangingCurtain,
+    CatenaryBridge,
+    GroundCreeper,
+}
+
+impl VineMode {
+    pub const ALL: &'static [&'static str] = &[
+        "Helical Climb",
+        "Hanging Curtain",
+        "Catenary Bridge",
+        "Ground Creeper",
+    ];
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::HelicalClimb => "Helical Climb",
+            Self::HangingCurtain => "Hanging Curtain",
+            Self::CatenaryBridge => "Catenary Bridge",
+            Self::GroundCreeper => "Ground Creeper",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "helical" | "helical_climb" | "helical climb" | "climb" | "ivy" | "0" => Ok(Self::HelicalClimb),
+            "hanging" | "hanging_curtain" | "hanging curtain" | "curtain" | "drape" | "1" => Ok(Self::HangingCurtain),
+            "catenary" | "catenary_bridge" | "catenary bridge" | "bridge" | "liana" | "2" => Ok(Self::CatenaryBridge),
+            "ground" | "ground_creeper" | "ground creeper" | "creeper" | "3" => Ok(Self::GroundCreeper),
+            _ => Err(format!("Unknown vine mode '{s}'")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VineGenerator {
+    pub name: String,
+    pub visible: bool,
+    pub mode: VineMode,
+    pub seed: u32,
+    pub count: u32,
+    pub segments: u32,
+    pub sides: u32,
+    /// Vine length in meters (used by HangingCurtain & GroundCreeper; scales coverage for HelicalClimb).
+    pub length_m: f32,
+    /// Base stem radius in mm.
+    pub radius_mm: f32,
+    /// Number of helical wraps around the trunk/branch (HelicalClimb).
+    pub helix_turns: f32,
+    /// Distance offset outside host bark surface (mm).
+    pub hug_offset_mm: f32,
+    /// Sag depth factor (CatenaryBridge) or downward curl sway (HangingCurtain).
+    pub sag: f32,
+    /// Organic stem wander/crinkliness.
+    pub crinkliness: f32,
+    /// Height range along host spine [0..100%].
+    pub start_pct: f32,
+    pub end_pct: f32,
+    /// Foliage cards spawned per vine strand.
+    pub leaves_per_vine: u32,
+    pub leaf_size_m: f32,
+    /// 3D flower blooms spawned per vine strand.
+    pub flowers_per_vine: u32,
+    pub flower_size_m: f32,
+    pub flower_style: FlowerStyle,
+    pub stem_color: [f32; 3],
+    pub leaf_color: [f32; 3],
+    pub flower_color: [f32; 3],
+    pub stem_texture: TextureSet,
+    pub leaf_texture: TextureSet,
+    pub flower_texture: TextureSet,
+    pub wind_strength: f32,
+}
+
+impl Default for VineGenerator {
+    fn default() -> Self {
+        Self::preset_ivy(0)
+    }
+}
+
+impl VineGenerator {
+    pub fn preset_ivy(index: usize) -> Self {
+        Self {
+            name: format!("{}) Climbing Ivy", index + 1),
+            visible: true,
+            mode: VineMode::HelicalClimb,
+            seed: 11 + index as u32 * 7,
+            count: 5,
+            segments: 28,
+            sides: 6,
+            length_m: 3.5,
+            radius_mm: 14.0,
+            helix_turns: 2.6,
+            hug_offset_mm: 12.0,
+            sag: 0.25,
+            crinkliness: 14.0,
+            start_pct: 2.0,
+            end_pct: 88.0,
+            leaves_per_vine: 34,
+            leaf_size_m: 0.24,
+            flowers_per_vine: 0,
+            flower_size_m: 0.14,
+            flower_style: FlowerStyle::Card,
+            stem_color: [0.28, 0.36, 0.20],
+            leaf_color: [0.22, 0.46, 0.20],
+            flower_color: [0.96, 0.84, 0.90],
+            stem_texture: crate::presets::proc_tex_set("proc://bark/vine_green"),
+            leaf_texture: crate::presets::proc_tex_set("proc://leaf/ivy_heart"),
+            flower_texture: TextureSet::default(),
+            wind_strength: 28.0,
+        }
+    }
+
+    pub fn preset_liana(index: usize) -> Self {
+        Self {
+            name: format!("{}) Jungle Lianas", index + 1),
+            visible: true,
+            mode: VineMode::CatenaryBridge,
+            seed: 31 + index as u32 * 11,
+            count: 10,
+            segments: 18,
+            sides: 6,
+            length_m: 3.0,
+            radius_mm: 18.0,
+            helix_turns: 0.5,
+            hug_offset_mm: 8.0,
+            sag: 0.48,
+            crinkliness: 10.0,
+            start_pct: 32.0,
+            end_pct: 88.0,
+            leaves_per_vine: 18,
+            leaf_size_m: 0.28,
+            flowers_per_vine: 4,
+            flower_size_m: 0.14,
+            flower_style: FlowerStyle::Bell,
+            stem_color: [0.34, 0.27, 0.18],
+            leaf_color: [0.24, 0.50, 0.20],
+            flower_color: [0.96, 0.52, 0.34],
+            stem_texture: crate::presets::proc_tex_set("proc://bark/vine_green"),
+            leaf_texture: crate::presets::proc_tex_set("proc://leaf/ivy_heart"),
+            flower_texture: TextureSet::default(),
+            wind_strength: 52.0,
+        }
+    }
+
+    pub fn preset_hanging_moss(index: usize) -> Self {
+        Self {
+            name: format!("{}) Hanging Moss", index + 1),
+            visible: true,
+            mode: VineMode::HangingCurtain,
+            seed: 53 + index as u32 * 5,
+            count: 24,
+            segments: 12,
+            sides: 4,
+            length_m: 1.8,
+            radius_mm: 7.0,
+            helix_turns: 0.0,
+            hug_offset_mm: 4.0,
+            sag: 0.22,
+            crinkliness: 18.0,
+            start_pct: 35.0,
+            end_pct: 95.0,
+            leaves_per_vine: 14,
+            leaf_size_m: 0.38,
+            flowers_per_vine: 0,
+            flower_size_m: 0.10,
+            flower_style: FlowerStyle::Card,
+            stem_color: [0.46, 0.54, 0.38],
+            leaf_color: [0.62, 0.70, 0.54],
+            flower_color: [0.95, 0.95, 0.90],
+            stem_texture: crate::presets::proc_tex_set("proc://bark/vine_green"),
+            leaf_texture: crate::presets::proc_tex_set("proc://leaf/hanging_moss"),
+            flower_texture: TextureSet::default(),
+            wind_strength: 75.0,
+        }
+    }
+
+    pub fn preset_wisteria(index: usize) -> Self {
+        Self {
+            name: format!("{}) Wisteria Racemes", index + 1),
+            visible: true,
+            mode: VineMode::HangingCurtain,
+            seed: 79 + index as u32 * 9,
+            count: 32,
+            segments: 10,
+            sides: 4,
+            length_m: 1.45,
+            radius_mm: 6.0,
+            helix_turns: 0.0,
+            hug_offset_mm: 4.0,
+            sag: 0.14,
+            crinkliness: 8.0,
+            start_pct: 40.0,
+            end_pct: 98.0,
+            leaves_per_vine: 5,
+            leaf_size_m: 0.24,
+            flowers_per_vine: 10,
+            flower_size_m: 0.28,
+            flower_style: FlowerStyle::Wisteria,
+            stem_color: [0.32, 0.28, 0.22],
+            leaf_color: [0.28, 0.52, 0.22],
+            flower_color: [0.76, 0.62, 0.98],
+            stem_texture: crate::presets::proc_tex_set("proc://bark/vine_green"),
+            leaf_texture: crate::presets::proc_tex_set("proc://leaf/birch_leaves"),
+            flower_texture: crate::presets::proc_tex_set("proc://flower/wisteria_raceme"),
+            wind_strength: 68.0,
+        }
+    }
+
+    pub fn preset_creeper(index: usize) -> Self {
+        Self {
+            name: format!("{}) Ground Creeper", index + 1),
+            visible: true,
+            mode: VineMode::GroundCreeper,
+            seed: 97 + index as u32 * 13,
+            count: 9,
+            segments: 22,
+            sides: 5,
+            length_m: 2.6,
+            radius_mm: 10.0,
+            helix_turns: 0.0,
+            hug_offset_mm: 10.0,
+            sag: 0.18,
+            crinkliness: 22.0,
+            start_pct: 0.0,
+            end_pct: 100.0,
+            leaves_per_vine: 26,
+            leaf_size_m: 0.22,
+            flowers_per_vine: 7,
+            flower_size_m: 0.14,
+            flower_style: FlowerStyle::Rose,
+            stem_color: [0.24, 0.36, 0.16],
+            leaf_color: [0.20, 0.44, 0.18],
+            flower_color: [0.94, 0.26, 0.38],
+            stem_texture: crate::presets::proc_tex_set("proc://bark/vine_green"),
+            leaf_texture: crate::presets::proc_tex_set("proc://leaf/ivy_heart"),
+            flower_texture: crate::presets::proc_tex_set("proc://flower/rose_bloom"),
+            wind_strength: 22.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TextureSet {
     pub diffuse: Option<String>,
@@ -558,6 +874,8 @@ pub struct GeneralSettings {
     pub show_stumps: bool,
     pub show_leaves: bool,
     pub show_meshes: bool,
+    #[serde(default = "default_true")]
+    pub show_vines: bool,
     pub invert_break: bool,
     pub auto_generate: bool,
     pub seed: u32,
@@ -580,6 +898,7 @@ impl Default for GeneralSettings {
             show_stumps: true,
             show_leaves: true,
             show_meshes: true,
+            show_vines: true,
             invert_break: false,
             auto_generate: true,
             seed: 1,
@@ -1165,7 +1484,17 @@ pub struct LeafGenerator {
     pub yaw_variance: f32,
     pub roll: f32,
     pub roll_variance: f32,
+    /// Optional true 3D multi-petal botanical flower corolla geometry (`Card` = flat/curved card).
+    #[serde(default)]
+    pub flower_style: FlowerStyle,
+    #[serde(default = "default_flower_petals")]
+    pub flower_petals: u32,
+    #[serde(default = "default_flower_core")]
+    pub flower_core_color: [f32; 3],
 }
+
+fn default_flower_petals() -> u32 { 6 }
+fn default_flower_core() -> [f32; 3] { [0.96, 0.74, 0.14] }
 
 impl Default for LeafGenerator {
     fn default() -> Self {
@@ -1235,6 +1564,9 @@ impl Default for LeafGenerator {
             yaw_variance: 180.0,
             roll: 0.0,
             roll_variance: 40.0,
+            flower_style: FlowerStyle::Card,
+            flower_petals: 6,
+            flower_core_color: [0.96, 0.74, 0.14],
         }
     }
 }
@@ -1263,13 +1595,35 @@ impl LeafGenerator {
         Self {
             name: format!("{}) Flower", index + 1),
             kind: LeafKind::Flower,
-            count: 45,
+            count: 42,
+            sides: 2,
+            segments: 2,
+            length: 22.0,
+            width: 22.0,
+            fold: 30.0,
+            color_set_name: String::new(),
+            color_tint: [0.96, 0.34, 0.48],
+            flower_style: FlowerStyle::Rose,
+            flower_petals: 8,
+            flower_core_color: [0.98, 0.78, 0.18],
+            ..Self::default()
+        }
+    }
+
+    pub fn preset_wildflower(index: usize) -> Self {
+        Self {
+            name: format!("{}) Wildflowers", index + 1),
+            kind: LeafKind::Flower,
+            count: 68,
             sides: 2,
             segments: 2,
             length: 18.0,
             width: 18.0,
-            fold: 30.0,
-            color_tint: [0.95, 0.72, 0.80],
+            color_set_name: String::new(),
+            color_tint: [0.98, 0.96, 0.92],
+            flower_style: FlowerStyle::Daisy,
+            flower_petals: 10,
+            flower_core_color: [0.96, 0.72, 0.10],
             ..Self::default()
         }
     }
@@ -1618,6 +1972,8 @@ pub struct TreeProject {
     pub trunks: Vec<TrunkGenerator>,
     pub branches: Vec<BranchGenerator>,
     pub leaves: Vec<LeafGenerator>,
+    #[serde(default)]
+    pub vines: Vec<VineGenerator>,
     pub meshes: Vec<MeshGenerator>,
     pub lighting: LightingSettings,
     pub export: ExportSettings,
@@ -1628,6 +1984,8 @@ pub struct TreeProject {
     pub selected_trunk: usize,
     pub selected_branch: usize,
     pub selected_leaf: usize,
+    #[serde(default)]
+    pub selected_vine: usize,
     pub selected_mesh: usize,
     pub show_only_generator: Option<(TabKind, usize)>,
     #[serde(default)]
@@ -1649,6 +2007,7 @@ impl Default for TreeProject {
             trunks: vec![TrunkGenerator::default()],
             branches: vec![BranchGenerator::default()],
             leaves: vec![LeafGenerator::default()],
+            vines: Vec::new(),
             meshes: vec![MeshGenerator::default()],
             lighting: LightingSettings::default(),
             export: ExportSettings::default(),
@@ -1659,6 +2018,7 @@ impl Default for TreeProject {
             selected_trunk: 0,
             selected_branch: 0,
             selected_leaf: 0,
+            selected_vine: 0,
             selected_mesh: 0,
             show_only_generator: None,
             macro_env: MacroEnvSettings::default(),
@@ -1771,6 +2131,7 @@ impl TreeProject {
                 push("general.show_branchlets", "General", "Branchlets", "bool", ParamValue::Bool(g.show_branchlets), None, None);
                 push("general.show_stumps", "General", "Stumps", "bool", ParamValue::Bool(g.show_stumps), None, None);
                 push("general.show_leaves", "General", "Leaves", "bool", ParamValue::Bool(g.show_leaves), None, None);
+                push("general.show_vines", "General", "Vines", "bool", ParamValue::Bool(g.show_vines), None, None);
                 push("general.show_meshes", "General", "Meshes", "bool", ParamValue::Bool(g.show_meshes), None, None);
                 push("general.auto_generate", "General", "Auto Generate", "bool", ParamValue::Bool(g.auto_generate), None, None);
                 push("general.seed", "General", "Seed", "number", ParamValue::Int(g.seed as i64), Some([0.0, 999999.0]), None);
@@ -1922,6 +2283,28 @@ impl TreeProject {
                 push("leaf_orientation.pitch", "Leaf Pitch", "Leaf Pitch", "number", ParamValue::Float(l.pitch as f64), Some([-180.0, 180.0]), None);
                 push("leaf_orientation.yaw", "Leaf Yaw", "Leaf Yaw", "number", ParamValue::Float(l.yaw as f64), Some([-180.0, 180.0]), None);
                 push("leaf_orientation.roll", "Leaf Roll", "Leaf Roll", "number", ParamValue::Float(l.roll as f64), Some([-180.0, 180.0]), None);
+                push("flower.flower_style", "3D Flower Corolla", "Flower Style", "enum", ParamValue::Text(l.flower_style.as_str().into()), None, Some(FlowerStyle::ALL.to_vec()));
+                push("flower.flower_petals", "3D Flower Corolla", "Flower Petals", "number", ParamValue::Int(l.flower_petals as i64), Some([3.0, 18.0]), None);
+            }
+            TabKind::Vine => {
+                let idx = gen_idx.unwrap_or(self.selected_vine);
+                let v = self.vines.get(idx).ok_or_else(|| format!("Vine index {idx} out of range (add a vine/ivy/liana generator first)"))?;
+                let mut push = |key, group, label, kind, value, range, options| {
+                    items.push(ParamDescriptor { key, group, label, kind, value, range, options });
+                };
+                push("vine.mode", "Vine Growth", "Vine Mode", "enum", ParamValue::Text(v.mode.as_str().into()), None, Some(VineMode::ALL.to_vec()));
+                push("vine.count", "Vine Growth", "Strand Count", "number", ParamValue::Int(v.count as i64), Some([0.0, 80.0]), None);
+                push("vine.segments", "Vine Growth", "Segments", "number", ParamValue::Int(v.segments as i64), Some([4.0, 64.0]), None);
+                push("vine.length_m", "Vine Growth", "Length (m)", "number", ParamValue::Float(v.length_m as f64), Some([0.2, 12.0]), None);
+                push("vine.radius_mm", "Vine Growth", "Stem Radius (mm)", "number", ParamValue::Float(v.radius_mm as f64), Some([2.0, 60.0]), None);
+                push("vine.helix_turns", "Vine Growth", "Helix Turns", "number", ParamValue::Float(v.helix_turns as f64), Some([0.0, 8.0]), None);
+                push("vine.sag", "Vine Growth", "Sag / Gravity", "number", ParamValue::Float(v.sag as f64), Some([0.0, 1.5]), None);
+                push("vine.crinkliness", "Vine Growth", "Crinkliness", "number", ParamValue::Float(v.crinkliness as f64), Some([0.0, 60.0]), None);
+                push("vine.leaves_per_vine", "Vine Foliage", "Leaves per Strand", "number", ParamValue::Int(v.leaves_per_vine as i64), Some([0.0, 80.0]), None);
+                push("vine.leaf_size_m", "Vine Foliage", "Leaf Size (m)", "number", ParamValue::Float(v.leaf_size_m as f64), Some([0.04, 1.0]), None);
+                push("vine.flowers_per_vine", "Vine Foliage", "Flowers per Strand", "number", ParamValue::Int(v.flowers_per_vine as i64), Some([0.0, 40.0]), None);
+                push("vine.flower_size_m", "Vine Foliage", "Flower Size (m)", "number", ParamValue::Float(v.flower_size_m as f64), Some([0.04, 0.8]), None);
+                push("vine.flower_style", "Vine Foliage", "Flower Style", "enum", ParamValue::Text(v.flower_style.as_str().into()), None, Some(FlowerStyle::ALL.to_vec()));
             }
             TabKind::Mesh => {
                 let idx = gen_idx.unwrap_or(self.selected_mesh);
@@ -1974,6 +2357,7 @@ impl TreeProject {
                     "branchlets" | "show_branchlets" => g.show_branchlets = val.as_bool()?,
                     "stumps" | "show_stumps" => g.show_stumps = val.as_bool()?,
                     "leaves" | "show_leaves" => g.show_leaves = val.as_bool()?,
+                    "vines" | "show_vines" => g.show_vines = val.as_bool()?,
                     "meshes" | "show_meshes" => g.show_meshes = val.as_bool()?,
                     "invert_break" => g.invert_break = val.as_bool()?,
                     "auto_generate" => g.auto_generate = val.as_bool()?,
@@ -2193,7 +2577,36 @@ impl TreeProject {
                     "yaw_variance" => l.yaw_variance = val.as_f32()?,
                     "roll" | "leaf_roll" => l.roll = val.as_f32()?,
                     "roll_variance" => l.roll_variance = val.as_f32()?,
+                    "flower_style" => l.flower_style = FlowerStyle::parse(&val.as_str())?,
+                    "flower_petals" | "petals" => l.flower_petals = val.as_u32()?.clamp(3, 18),
                     _ => return Err(format!("Unknown leaf parameter '{key}'")),
+                }
+            }
+            TabKind::Vine => {
+                let idx = gen_idx.unwrap_or(self.selected_vine);
+                let v = self.vines.get_mut(idx).ok_or_else(|| format!("Vine index {idx} out of range"))?;
+                match nk.as_str() {
+                    "visible" => v.visible = val.as_bool()?,
+                    "mode" | "vine_mode" => v.mode = VineMode::parse(&val.as_str())?,
+                    "seed" => v.seed = val.as_u32()?,
+                    "count" | "vine_count" => v.count = val.as_u32()?.min(120),
+                    "segments" => v.segments = val.as_u32()?.clamp(4, 80),
+                    "sides" => v.sides = val.as_u32()?.clamp(3, 16),
+                    "length" | "length_m" => v.length_m = val.as_f32()?.clamp(0.15, 20.0),
+                    "radius" | "radius_mm" => v.radius_mm = val.as_f32()?.clamp(1.5, 80.0),
+                    "helix_turns" | "turns" => v.helix_turns = val.as_f32()?.clamp(0.0, 12.0),
+                    "hug_offset_mm" => v.hug_offset_mm = val.as_f32()?.clamp(0.0, 200.0),
+                    "sag" | "gravity" => v.sag = val.as_f32()?.clamp(0.0, 2.0),
+                    "crinkliness" => v.crinkliness = val.as_f32()?.clamp(0.0, 80.0),
+                    "start_pct" => v.start_pct = val.as_f32()?.clamp(0.0, 100.0),
+                    "end_pct" => v.end_pct = val.as_f32()?.clamp(0.0, 100.0),
+                    "leaves_per_vine" | "leaf_count" => v.leaves_per_vine = val.as_u32()?.min(120),
+                    "leaf_size" | "leaf_size_m" => v.leaf_size_m = val.as_f32()?.clamp(0.02, 1.5),
+                    "flowers_per_vine" | "flower_count" => v.flowers_per_vine = val.as_u32()?.min(60),
+                    "flower_size" | "flower_size_m" => v.flower_size_m = val.as_f32()?.clamp(0.02, 1.2),
+                    "flower_style" => v.flower_style = FlowerStyle::parse(&val.as_str())?,
+                    "wind_strength" => v.wind_strength = val.as_f32()?.clamp(0.0, 100.0),
+                    _ => return Err(format!("Unknown vine parameter '{key}'")),
                 }
             }
             TabKind::Mesh => {

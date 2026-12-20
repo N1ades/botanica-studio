@@ -6,7 +6,7 @@ use tree_core::export::{export_mesh, load_project_json, save_project_json};
 use tree_core::imposter::build_imposter_mesh;
 use tree_core::lod::generate_lods;
 use tree_core::params::*;
-use tree_core::presets::PRESET_NAMES;
+use tree_core::presets::{self, PRESET_NAMES};
 use tree_core::render::{CameraPreset, RenderOptions};
 use tree_core::sample_cache;
 use tree_core::TreeSession;
@@ -277,5 +277,94 @@ fn test_v05_bvh_ao_atlas_uv2_octahedral_space_col_and_inverse_fit() {
     let biome = TreeSession::generate_biome_pack("japanese_garden", &tmp.join("jp_biome"), "glb", false).unwrap();
     assert!(biome["count"].as_u64().unwrap_or(0) >= 5);
 
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_v06_vines_3d_flowers_bushes_and_38_presets() {
+    let mut sess = TreeSession::new();
+    // 1. Verify all 38 built-in presets build cleanly with zero NaNs and non-zero geometry
+    assert_eq!(presets::PRESET_NAMES.len(), 38);
+    for &name in presets::PRESET_NAMES {
+        sess.load_preset(name).unwrap_or_else(|e| panic!("Preset {name} failed: {e}"));
+        assert!(sess.mesh.stats.total_triangles > 0, "Preset {name} had 0 triangles");
+        for sm in &sess.mesh.submeshes {
+            for v in &sm.vertices {
+                assert!(v.pos.iter().all(|x| x.is_finite()), "NaN pos in preset {name}");
+                assert!(v.normal.iter().all(|x| x.is_finite()), "NaN normal in preset {name}");
+            }
+        }
+    }
+
+    // 2. Verify all 9 non-Card 3D FlowerStyle variants generate valid 3D corollas
+    let styles = [
+        FlowerStyle::Rose,
+        FlowerStyle::Lily,
+        FlowerStyle::Daisy,
+        FlowerStyle::Lotus,
+        FlowerStyle::Sunflower,
+        FlowerStyle::Hydrangea,
+        FlowerStyle::Tulip,
+        FlowerStyle::Wisteria,
+        FlowerStyle::Bell,
+    ];
+    for st in styles {
+        sess.load_preset("bush").unwrap();
+        sess.project.leaves[0].flower_style = st;
+        sess.project.leaves[0].count = 12;
+        sess.mark_dirty();
+        sess.ensure_mesh();
+        assert!(
+            sess.mesh.stats.leaf_triangles >= 100,
+            "3D FlowerStyle {:?} produced too few triangles: {}",
+            st,
+            sess.mesh.stats.leaf_triangles
+        );
+    }
+
+    // 3. Verify all 4 VineMode variants + all new GeneratorAddKind additions + TabKind::Vine reflection
+    sess.load_preset("oak").unwrap();
+    for kind in [
+        GeneratorAddKind::Ivy,
+        GeneratorAddKind::Liana,
+        GeneratorAddKind::HangingMoss,
+        GeneratorAddKind::Wisteria,
+        GeneratorAddKind::Vine,
+        GeneratorAddKind::Bush,
+        GeneratorAddKind::Hedge,
+        GeneratorAddKind::RoseBush,
+        GeneratorAddKind::Wildflowers,
+    ] {
+        let (_tab, _idx, nm) = sess.add_generator(kind);
+        assert!(!nm.is_empty());
+    }
+    assert!(sess.project.vines.len() >= 5);
+    let vine_params = sess.project.list_parameters(TabKind::Vine, Some(0)).unwrap();
+    assert!(!vine_params.is_empty());
+    sess.project.set_parameter(TabKind::Vine, Some(0), "helix_turns", &ParamValue::Float(3.5)).unwrap();
+    sess.project.set_parameter(TabKind::Vine, Some(0), "flower_style", &ParamValue::from_json(&serde_json::json!("wisteria"))).unwrap();
+    sess.force_rebuild();
+    assert!(sess.mesh.stats.total_triangles > 2000);
+
+    // 4. Verify all 6 procedural flower PBR textures + new bark/leaf URIs synthesize cleanly
+    for &uri in tree_core::proc_tex::PROC_FLOWER_URIS
+        .iter()
+        .chain(tree_core::proc_tex::PROC_LEAF_URIS.iter())
+        .chain(tree_core::proc_tex::PROC_BARK_URIS.iter())
+    {
+        let img = tree_core::proc_tex::resolve_proc_image(uri)
+            .unwrap_or_else(|| panic!("Missing proc texture: {uri}"));
+        assert_eq!(img.width(), 256);
+        assert_eq!(img.height(), 256);
+    }
+
+    // 5. Verify both new v0.6 Biomes (8 total)
+    assert_eq!(presets::BIOME_NAMES.len(), 8);
+    let tmp = std::env::temp_dir().join("nyades_tree_v06_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let b1 = TreeSession::generate_biome_pack("flower_meadow", &tmp.join("meadow"), "glb", false).unwrap();
+    let b2 = TreeSession::generate_biome_pack("overgrown_ruins", &tmp.join("ruins"), "glb", false).unwrap();
+    assert_eq!(b1["count"].as_u64().unwrap_or(0), 6);
+    assert_eq!(b2["count"].as_u64().unwrap_or(0), 6);
     let _ = std::fs::remove_dir_all(&tmp);
 }

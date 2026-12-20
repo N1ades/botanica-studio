@@ -108,6 +108,13 @@ def main() -> int:
             ("tree_pack_atlas", {"output_dir": str(TMP_DIR / "atlas"), "atlas_size": 512, "lightmap_uv2": True}),
             ("tree_bake_octahedral_imposter", {"output_dir": str(TMP_DIR / "oct"), "grid_size": 4, "tile_px": 32}),
             ("tree_generate_biome", {"biome": "japanese_garden", "output_dir": str(TMP_DIR / "biome"), "format": "glb", "pack_atlas": False}),
+            ("tree_load_preset", {"preset": "wisteria_tree"}),
+            ("tree_list_parameters", {"tab": "vine"}),
+            ("tree_set_parameters", {"tab": "vine", "values": {"count": 24, "flower_style": "wisteria"}, "rebuild": True}),
+            ("tree_add_generator", {"kind": "ivy"}),
+            ("tree_add_generator", {"kind": "rose_bush"}),
+            ("tree_load_preset", {"preset": "wildflower_meadow"}),
+            ("tree_generate_biome", {"biome": "flower_meadow", "output_dir": str(TMP_DIR / "biome_meadow"), "format": "glb", "pack_atlas": False}),
             ("tree_load_preset", {"preset": "spruce_2m_4br"}),
         ]
 

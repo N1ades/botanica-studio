@@ -259,6 +259,9 @@ pub fn render_mesh_to_images(
                             }
                             let vein = 0.88 + 0.12 * ((u * 18.0).sin() * (v * 14.0).cos()).abs();
                             (vc * vein, 1.0)
+                        } else if is_leaf {
+                            // Smooth silky 3D flower petal vertex shading
+                            (vc, 1.0)
                         } else {
                             let groove = 0.84 + 0.16 * (u * 26.0 + (v * 8.0).sin() * 1.4).sin().abs();
                             (vc * groove, 1.0)

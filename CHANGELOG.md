@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.6.0] - 2026-12-20
+
+**Baseline:** Release `v0.5.0` (commit `2699a84`, 2026-12-20) → `v0.6.0` release.
+
+### Customer Highlights (BOOTH Summary)
+
+```text
+0.6.0 (Dec 20, 2026)
+
+Improvements:
+• Added a dedicated 3D Vine generator with four growth modes: climbing ivy spirals, hanging curtains, sagging catenary liana bridges, and obstacle-climbing ground creepers.
+• Added nine sculpted 3D multi-petal flower shapes (Rose, Lily, Daisy, Lotus, Sunflower, Hydrangea, Tulip, Wisteria, and Bell) with backlit petal translucency on both leaf and vine layers.
+• Added 14 new botanical presets covering flowering bushes, hedges, meadow flowers, and vine-draped trees (38 built-in species total).
+• Added 11 new zero-asset procedural PBR textures for roses, wisteria racemes, hydrangeas, daisies, sunflowers, lavender, ivy, boxwood, and hanging moss.
+• Added one-click Bush, Hedge, Rose Bush, Wildflowers, Vine, Ivy, Liana, Hanging Moss, and Wisteria generators directly in the Studio sidebar and MCP tools.
+• Added two new multi-species Biome Packs (Flower Meadow and Overgrown Ruins) and category filters (All, Trees, Bushes, Flowers, Vines) in the Species gallery.
+• Updated the WebAssembly browser Studio with the new flower, bush, and vine presets.
+
+Performance:
+• Maintained sub-millisecond generation speed (408.7 us average, 192.6 us median) with a 100% pass rate across 1,000 randomized tests including all 38 botanical species.
+• Added automatic LOD thinning for vine strands, vine leaves, and 3D blooms across LOD1 to LOD3 exports.
+
+Fixes:
+• Fixed inspector tab and slider alignment so all six tabs (Tree, Trunk, Branch, Leaf, Vine, Mesh) and numeric values stay cleanly inside the Liquid Glass panel.
+• Fixed untextured 3D flower shading so sculpted petals keep vivid colors and warm backlit translucency instead of washing out toward white.
+```
+
+---
+
+### Performance & Benchmarks
+
+| Metric | v0.5.0 | v0.6.0 | Test Context |
+|---|---|---|---|
+| Built-In Species / Biome Packs | 24 species / 6 biomes | 38 species / 8 biomes | Trees (23), Bushes (6), Flowers (4), Vines (5) |
+| Procedural PBR Texture Sets | 13 (`proc://`) | 24 (`proc://`) | 7 bark + 11 leaf/shrub/vine + 6 flower sets |
+| Randomized Stress Pass Rate | 1,000 / 1,000 (100%) | 1,000 / 1,000 (100%) | `nyades-tree bench --cases 1000` (`0.0019 mm` max height err) |
+| Procedural Mesh Build Avg / P50 | 220.4 µs / 171.7 µs | 408.7 µs / 192.6 µs | Across all 38 species incl. multi-petal 3D flowers & vines |
+| Parameter Set Latency Avg | 0.49 µs | 0.37 µs | 6,000 dynamic reflection mutations (`p95 = 1.0 µs`) |
+| Exact 1:1 Tree It Sample Load | 190 µs avg | 270.8 µs avg | 46 / 46 `.ntreemesh` samples verified |
+| MCP Stdio Suite | 39 / 39 checks (880 µs avg) | 46 / 46 checks (695.2 µs avg) | `scripts/test_mcp_stdio.py` across 40 tools |
+| WASM Web Studio Binary | 109 KB | 161 KB (`tree_wasm.wasm`) | All 38 species + 3D flowers + 4-mode vines in `wasm32` |
+
+### Detailed Changes
+
+#### 3D Vines, 3D Multi-Petal Flowers & Procedural PBR Textures (`crates/tree-core`)
+- **Procedural Floral/Vine PBR Synth (`proc_tex.rs`)**: Added 11 new cached 256×256 RGBA8 Diffuse + Sobel Normal + Roughness + Translucency sets: `proc://bark/vine_green`, `proc://leaf/ivy_heart`, `proc://leaf/boxwood_dense`, `proc://leaf/rose_foliage`, `proc://leaf/hanging_moss`, `proc://flower/rose_bloom`, `proc://flower/wisteria_raceme`, `proc://flower/hydrangea_cluster`, `proc://flower/daisy_meadow`, `proc://flower/sunflower_head`, and `proc://flower/lavender_spike`.
+- **Data Model & Reflection (`params.rs`, `lib.rs`)**: Added `TabKind::Vine`, `VineMode` (`HelicalClimb`, `HangingCurtain`, `CatenaryBridge`, `GroundCreeper`), `VineGenerator` (with 5 presets: `ivy`, `liana`, `hanging_moss`, `wisteria`, `creeper`), `FlowerStyle` (10 variants), 9 new `GeneratorAddKind`s (`Vine`, `Ivy`, `Liana`, `HangingMoss`, `Wisteria`, `Bush`, `Hedge`, `RoseBush`, `Wildflowers`), `show_vines` visibility toggle, and full parameter reflection + undo/redo + `generator_action` support.
+- **3D Geometry Builders (`mesh.rs`, `lod.rs`, `render.rs`)**: Implemented `emit_flower_3d` (with rounded ovate cupped `emit_petal_blade`, domed `emit_flower_disc`, and `emit_calyx_cup` for all 9 3D floral corollas), Section 3B 4-mode vine spine + stem tube + outward-facing phyllotaxis leaf card + 3D bloom emission (including obstacle-climbing `GroundCreeper` physics), LOD thinning for vines/flowers, and silky untextured petal shading in software thumbnails.
+- **Presets & Biomes (`presets.rs`)**: Added 14 presets (`rose_bush`, `hydrangea_bush`, `berry_bush`, `boxwood_hedge`, `azalea_shrub`, `lavender_clump`, `sunflower`, `wildflower_meadow`, `lotus_pond`, `wisteria_tree`, `ivy_oak`, `jungle_liana`, `hanging_ivy`, `bramble_vine`), `preset_category()`, and 2 Biome Packs (`flower_meadow`, `overgrown_ruins`).
+
+#### Studio GUI, OpenGL 3.3 PBR, MCP & WASM (`crates/tree-gui`, `crates/tree-cli`, `web/`)
+- **OpenGL 3.3 PBR (`glass_gl.rs`)**: Added `u_has_tex` and `u_double_sided` uniforms to `TREE_FS` so untextured vertex-colored 3D petals preserve exact vivid floral colors and receive backlit SSS translucency.
+- **Liquid Glass Studio (`main.rs`)**: Added dedicated **Vine Inspector Tab** (`draw_tab_vine`), 3D Flower Corolla style & color picker in `Leaf` tab, 5-node Hierarchy Mini-Map (`Tr/Br/Lf/Vn/Ms`), flush 6-tab inspector strip (`Tree|Trunk|Branch|Leaf|Vine|Mesh`), 15-generator sidebar grid, category-filtered `Presets (38)` gallery (`All/Trees/Bushes/Flowers/Vines`) with 8 Biome Packs, and `--tab` / `--preset-cat` launch flags.
+- **CLI, MCP & Tests (`mcp.rs`, `bench.rs`, `core_tests.rs`, `test_mcp_stdio.py`, `web/index.html`)**: Updated MCP tool schemas for all 18 generator kinds, `vine` tab, 38 presets, and 8 biomes; expanded `test_v06_vines_3d_flowers_bushes_and_38_presets` and `test_mcp_stdio.py` (46/46 checks); updated `web/index.html` and rebuilt `web/tree_wasm.wasm`.
+
 ## [0.5.0] - 2026-12-20
 
 **Baseline:** Release `v0.2.0` (commit `6d5b8fb`, 2026-12-19) → `v0.5.0` release.

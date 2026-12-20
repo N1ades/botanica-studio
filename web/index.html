@@ -52,7 +52,7 @@
 <body>
   <aside class="glass">
     <h1><span class="badge">N</span> Nyades Tree WASM</h1>
-    <div class="micro">Species preset (24 built-in)</div>
+    <div class="micro">Species preset (38 built-in)</div>
     <select id="preset"></select>
 
     <div class="micro">Botany & environment</div>
@@ -79,7 +79,7 @@
   </main>
 
 <script type="module">
-const PRESETS = ["sakura","spruce","oak","birch","autumn_maple","bonsai","pine","alpine_pine","willow","cypress","redwood","acacia","baobab","apple_blossom","dead_tree","bamboo","palm","tropical_fern","bush","stump"];
+const PRESETS = ["wisteria_tree","rose_bush","hydrangea_bush","ivy_oak","jungle_liana","hanging_ivy","bramble_vine","sunflower","wildflower_meadow","lotus_pond","lavender_clump","azalea_shrub","berry_bush","boxwood_hedge","sakura","spruce","oak","birch","autumn_maple","bonsai","pine","alpine_pine","willow","cypress","redwood","acacia","baobab","apple_blossom","dead_tree","bamboo","palm","tropical_fern","bush","stump"];
 const sel = document.getElementById("preset");
 PRESETS.forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = p.replace(/_/g," "); sel.appendChild(o); });
 

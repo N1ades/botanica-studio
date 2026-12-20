@@ -354,6 +354,130 @@ impl TreeSession {
                 self.project.selected_leaf = idx;
                 (TabKind::Leaf, idx, name)
             }
+            GeneratorAddKind::Vine => {
+                let idx = self.project.vines.len();
+                let g = VineGenerator::preset_creeper(idx);
+                let name = g.name.clone();
+                self.project.vines.push(g);
+                self.project.selected_vine = idx;
+                (TabKind::Vine, idx, name)
+            }
+            GeneratorAddKind::Ivy => {
+                let idx = self.project.vines.len();
+                let g = VineGenerator::preset_ivy(idx);
+                let name = g.name.clone();
+                self.project.vines.push(g);
+                self.project.selected_vine = idx;
+                (TabKind::Vine, idx, name)
+            }
+            GeneratorAddKind::Liana => {
+                let idx = self.project.vines.len();
+                let g = VineGenerator::preset_liana(idx);
+                let name = g.name.clone();
+                self.project.vines.push(g);
+                self.project.selected_vine = idx;
+                (TabKind::Vine, idx, name)
+            }
+            GeneratorAddKind::HangingMoss => {
+                let idx = self.project.vines.len();
+                let g = VineGenerator::preset_hanging_moss(idx);
+                let name = g.name.clone();
+                self.project.vines.push(g);
+                self.project.selected_vine = idx;
+                (TabKind::Vine, idx, name)
+            }
+            GeneratorAddKind::Wisteria => {
+                let idx = self.project.vines.len();
+                let g = VineGenerator::preset_wisteria(idx);
+                let name = g.name.clone();
+                self.project.vines.push(g);
+                self.project.selected_vine = idx;
+                (TabKind::Vine, idx, name)
+            }
+            GeneratorAddKind::Bush | GeneratorAddKind::Hedge | GeneratorAddKind::RoseBush | GeneratorAddKind::Wildflowers => {
+                let b_idx = self.project.branches.len();
+                let is_hedge = matches!(kind, GeneratorAddKind::Hedge);
+                let is_rose = matches!(kind, GeneratorAddKind::RoseBush);
+                let is_wild = matches!(kind, GeneratorAddKind::Wildflowers);
+                let b_name = format!(
+                    "{}) {}",
+                    b_idx + 1,
+                    if is_hedge { "Hedge Stems" } else if is_rose { "Rose Canes" } else if is_wild { "Wildflower Stems" } else { "Shrub Stems" }
+                );
+                let br = BranchGenerator {
+                    name: b_name.clone(),
+                    kind: BranchKind::Branch,
+                    count: if is_wild { 26 } else if is_hedge { 22 } else { 16 },
+                    sides: 5,
+                    segments: 7,
+                    length: if is_wild { 18.0 } else if is_hedge { 32.0 } else { 28.0 },
+                    radius: if is_wild { 18.0 } else { 36.0 },
+                    branchlet_count: if is_wild { 1 } else { 4 },
+                    attachment: AttachmentTarget::Trunk,
+                    attachment_layer: 0,
+                    position_mode: PositionMode::Random,
+                    position_min: 0.0,
+                    position_max: 6.0,
+                    pitch: if is_wild { 42.0 } else if is_hedge { 62.0 } else { 58.0 },
+                    gravity: if is_rose { 18.0 } else { 6.0 },
+                    seek_sun: if is_wild { 35.0 } else { 18.0 },
+                    bark_color: if is_wild || is_rose { [0.22, 0.38, 0.16] } else { [0.34, 0.27, 0.20] },
+                    texture: presets::proc_tex_set("proc://bark/vine_green"),
+                    ..BranchGenerator::default()
+                };
+                self.project.branches.push(br);
+                self.project.selected_branch = b_idx;
+
+                let l_idx = self.project.leaves.len();
+                let mut lf = LeafGenerator {
+                    name: format!(
+                        "{}) {}",
+                        l_idx + 1,
+                        if is_hedge { "Boxwood Foliage" } else if is_rose { "Rose Leaves" } else if is_wild { "Meadow Stems" } else { "Shrub Foliage" }
+                    ),
+                    count: if is_wild { 48 } else if is_hedge { 240 } else { 140 },
+                    length: if is_wild { 20.0 } else { 28.0 },
+                    width: if is_wild { 14.0 } else { 26.0 },
+                    attachment: AttachmentTarget::Branch,
+                    attachment_layer: b_idx,
+                    position_min: 20.0,
+                    position_max: 100.0,
+                    texture: presets::proc_tex_set(if is_rose {
+                        "proc://leaf/rose_foliage"
+                    } else if is_hedge || !is_wild {
+                        "proc://leaf/boxwood_dense"
+                    } else {
+                        "proc://leaf/fern_blade"
+                    }),
+                    ..LeafGenerator::default()
+                };
+                if is_wild {
+                    lf.kind = LeafKind::Flower;
+                    lf.flower_style = FlowerStyle::Daisy;
+                    lf.flower_petals = 10;
+                    lf.color_set_name = String::new();
+                    lf.color_tint = [0.98, 0.96, 0.90];
+                    lf.texture = TextureSet::default();
+                }
+                self.project.leaves.push(lf);
+                self.project.selected_leaf = l_idx;
+
+                if is_rose {
+                    let f_idx = self.project.leaves.len();
+                    let mut fl = LeafGenerator::preset_flower(f_idx);
+                    fl.name = format!("{}) 3D Roses", f_idx + 1);
+                    fl.attachment = AttachmentTarget::Branch;
+                    fl.attachment_layer = b_idx;
+                    fl.count = 36;
+                    fl.length = 16.0;
+                    fl.width = 16.0;
+                    fl.flower_style = FlowerStyle::Rose;
+                    fl.color_tint = [0.92, 0.16, 0.28];
+                    self.project.leaves.push(fl);
+                    self.project.selected_leaf = f_idx;
+                }
+                (TabKind::Branch, b_idx, b_name)
+            }
             GeneratorAddKind::Mesh => {
                 let idx = self.project.meshes.len();
                 let mut g = MeshGenerator::default();
@@ -383,6 +507,7 @@ impl TreeSession {
                     TabKind::Trunk if i < self.project.trunks.len() => self.project.selected_trunk = i,
                     TabKind::Branch if i < self.project.branches.len() => self.project.selected_branch = i,
                     TabKind::Leaf if i < self.project.leaves.len() => self.project.selected_leaf = i,
+                    TabKind::Vine if i < self.project.vines.len() => self.project.selected_vine = i,
                     TabKind::Mesh if i < self.project.meshes.len() => self.project.selected_mesh = i,
                     _ => return Err(format!("Generator index {i} out of range for {}", tab.as_str())),
                 }
@@ -410,6 +535,13 @@ impl TreeSession {
                         c.name = format!("{}) {}", self.project.leaves.len() + 1, c.name);
                         self.project.leaves.push(c);
                         self.project.selected_leaf = self.project.leaves.len() - 1;
+                    }
+                    TabKind::Vine => {
+                        let i = index.unwrap_or(self.project.selected_vine);
+                        let mut c = self.project.vines.get(i).ok_or("Invalid vine index")?.clone();
+                        c.name = format!("{}) {}", self.project.vines.len() + 1, c.name);
+                        self.project.vines.push(c);
+                        self.project.selected_vine = self.project.vines.len() - 1;
                     }
                     TabKind::Mesh => {
                         let i = index.unwrap_or(self.project.selected_mesh);
@@ -440,6 +572,11 @@ impl TreeSession {
                         self.project.leaves.remove(i);
                         self.project.selected_leaf = self.project.selected_leaf.min(self.project.leaves.len().saturating_sub(1));
                     }
+                    TabKind::Vine if !self.project.vines.is_empty() => {
+                        let i = index.unwrap_or(self.project.selected_vine).min(self.project.vines.len() - 1);
+                        self.project.vines.remove(i);
+                        self.project.selected_vine = self.project.selected_vine.min(self.project.vines.len().saturating_sub(1));
+                    }
                     TabKind::Mesh if !self.project.meshes.is_empty() => {
                         let i = index.unwrap_or(self.project.selected_mesh).min(self.project.meshes.len() - 1);
                         self.project.meshes.remove(i);
@@ -465,6 +602,10 @@ impl TreeSession {
                         let i = index.unwrap_or(self.project.selected_leaf);
                         self.project.leaves.get_mut(i).ok_or("Invalid index")?.name = nm;
                     }
+                    TabKind::Vine => {
+                        let i = index.unwrap_or(self.project.selected_vine);
+                        self.project.vines.get_mut(i).ok_or("Invalid index")?.name = nm;
+                    }
                     TabKind::Mesh => {
                         let i = index.unwrap_or(self.project.selected_mesh);
                         self.project.meshes.get_mut(i).ok_or("Invalid index")?.name = nm;
@@ -477,6 +618,7 @@ impl TreeSession {
                     TabKind::Trunk => self.project.selected_trunk,
                     TabKind::Branch => self.project.selected_branch,
                     TabKind::Leaf => self.project.selected_leaf,
+                    TabKind::Vine => self.project.selected_vine,
                     TabKind::Mesh => self.project.selected_mesh,
                     TabKind::Tree => 0,
                 });
@@ -507,6 +649,10 @@ impl TreeSession {
             "leaf": {
                 "selected": self.project.selected_leaf,
                 "items": self.project.leaves.iter().enumerate().map(|(i, g)| json!({"index": i, "name": g.name, "kind": g.kind, "count": g.count, "visible": g.visible})).collect::<Vec<_>>()
+            },
+            "vine": {
+                "selected": self.project.selected_vine,
+                "items": self.project.vines.iter().enumerate().map(|(i, g)| json!({"index": i, "name": g.name, "mode": g.mode, "count": g.count, "visible": g.visible})).collect::<Vec<_>>()
             },
             "mesh": {
                 "selected": self.project.selected_mesh,
@@ -551,6 +697,7 @@ impl TreeSession {
             TabKind::Trunk => &mut self.project.trunks.get_mut(gen_idx.unwrap_or(self.project.selected_trunk)).ok_or("Invalid trunk")?.texture,
             TabKind::Branch => &mut self.project.branches.get_mut(gen_idx.unwrap_or(self.project.selected_branch)).ok_or("Invalid branch")?.texture,
             TabKind::Leaf => &mut self.project.leaves.get_mut(gen_idx.unwrap_or(self.project.selected_leaf)).ok_or("Invalid leaf")?.texture,
+            TabKind::Vine => &mut self.project.vines.get_mut(gen_idx.unwrap_or(self.project.selected_vine)).ok_or("Invalid vine")?.leaf_texture,
             TabKind::Mesh => &mut self.project.meshes.get_mut(gen_idx.unwrap_or(self.project.selected_mesh)).ok_or("Invalid mesh")?.texture,
             TabKind::Tree => return Err("Tree tab has no texture set".into()),
         };

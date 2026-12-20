@@ -23,6 +23,7 @@ pub fn generate_lods(project: &TreeProject) -> Vec<(String, TreeMesh)> {
         p.general.show_branches = p.general.show_branches && cfg.export_branches;
         p.general.show_leaves = p.general.show_leaves && cfg.export_leaves;
         p.general.show_meshes = p.general.show_meshes && cfg.export_meshes;
+        p.general.show_vines = p.general.show_vines && (cfg.export_branches || cfg.export_leaves);
 
         for t in &mut p.trunks {
             t.segments = ((t.segments as f32 * cfg.trunk_segment_scale).round() as u32).max(2);
@@ -47,6 +48,16 @@ pub fn generate_lods(project: &TreeProject) -> Vec<(String, TreeMesh)> {
             if i >= 1 {
                 l.sides = 1;
                 l.segments = 1;
+            }
+        }
+        for v in &mut p.vines {
+            v.segments = ((v.segments as f32 * cfg.branch_segment_scale).round() as u32).max(4);
+            v.sides = ((v.sides as f32 * cfg.trunk_side_scale).round() as u32).max(3);
+            v.leaves_per_vine = (v.leaves_per_vine as f32 * cfg.leaf_count_scale).round() as u32;
+            v.leaf_size_m *= cfg.leaf_size_boost.min(1.4);
+            v.flowers_per_vine = (v.flowers_per_vine as f32 * cfg.leaf_count_scale).round() as u32;
+            if i >= 2 {
+                v.count = (v.count / 2).max(1);
             }
         }
         out.push((format!("LOD{}", i + 1), generate_tree_mesh(&p)));

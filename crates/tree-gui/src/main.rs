@@ -26,8 +26,8 @@ use tree_core::live_sync::LiveSyncServer;
 use tree_core::lod::generate_lods;
 use tree_core::mesh::{pick_mesh_ray, PartKind, TreeMesh};
 use tree_core::params::*;
-use tree_core::presets::{self, BIOME_NAMES, PRESET_NAMES};
-use tree_core::proc_tex::{PROC_BARK_URIS, PROC_LEAF_URIS};
+use tree_core::presets::{self, preset_category, BIOME_NAMES, PRESET_NAMES};
+use tree_core::proc_tex::{PROC_BARK_URIS, PROC_FLOWER_URIS, PROC_LEAF_URIS};
 use tree_core::render::{CameraPreset, RenderOptions};
 use tree_core::TreeSession;
 
@@ -95,6 +95,8 @@ struct LaunchArgs {
     show_human: bool,
     show_grove: bool,
     camera: Option<CameraPreset>,
+    initial_tab: Option<TabKind>,
+    initial_preset_cat: Option<String>,
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -144,6 +146,14 @@ fn parse_launch_args() -> LaunchArgs {
             "--camera" if i + 1 < args.len() => {
                 i += 1;
                 out.camera = CameraPreset::parse(&args[i]).ok();
+            }
+            "--tab" if i + 1 < args.len() => {
+                i += 1;
+                out.initial_tab = TabKind::parse(&args[i]).ok();
+            }
+            "--preset-cat" if i + 1 < args.len() => {
+                i += 1;
+                out.initial_preset_cat = Some(args[i].clone());
             }
             "--appearance" => out.open_appearance = true,
             "--export-modal" => out.open_export = true,
@@ -202,6 +212,7 @@ struct NyadesTreeLiquidApp {
     sample_entries: Vec<serde_json::Value>,
     sample_filter: String,
     sample_category: String,
+    preset_category_filter: String,
     bark_textures: Vec<String>,
     leaf_textures: Vec<String>,
     status_notice: String,
@@ -239,7 +250,7 @@ impl NyadesTreeLiquidApp {
         let live_sync = LiveSyncServer::start();
 
         let mut session = TreeSession::new();
-        let mut status_notice = String::from("Ready · PBR + Liquid Glass Studio v0.5");
+        let mut status_notice = String::from("Ready · PBR + Liquid Glass Studio v0.6");
         if let Some(ref target) = launch.target {
             let opened_sample = if !target.eq_ignore_ascii_case("spruce_2m_4br")
                 && !target.eq_ignore_ascii_case("branch_only")
@@ -303,7 +314,7 @@ impl NyadesTreeLiquidApp {
             appearance_slot: 3,
             appearance_hex,
             route: launch.initial_route.unwrap_or(StudioRoute::Viewport),
-            active_tab: TabKind::Trunk,
+            active_tab: launch.initial_tab.unwrap_or(TabKind::Trunk),
             camera,
             show_grid: true,
             show_shadows: true,
@@ -324,8 +335,13 @@ impl NyadesTreeLiquidApp {
             sample_entries,
             sample_filter: String::new(),
             sample_category: String::from("All"),
+            preset_category_filter: launch.initial_preset_cat.unwrap_or_else(|| String::from("All")),
             bark_textures: to_vec("bark"),
-            leaf_textures: to_vec("leaves"),
+            leaf_textures: {
+                let mut v = to_vec("leaves");
+                v.extend(to_vec("flowers"));
+                v
+            },
             status_notice,
             last_op_us,
         }
@@ -615,23 +631,29 @@ impl NyadesTreeLiquidApp {
                     self.route = StudioRoute::Presets;
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 section_micro_header(ui, "Add generator", t);
                 let col_w = (inner.width() - 6.0) * 0.5;
-                egui::Grid::new("qw_gen_add_grid").num_columns(2).spacing([6.0, 5.0]).show(ui, |ui| {
+                egui::Grid::new("qw_gen_add_grid").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     let gens = [
                         ("+Trunk", GeneratorAddKind::Trunk),
                         ("+Branch", GeneratorAddKind::Branch),
                         ("+Twig", GeneratorAddKind::Twig),
                         ("+Roots", GeneratorAddKind::Roots),
-                        ("+Knots", GeneratorAddKind::Knots),
                         ("+Leaf", GeneratorAddKind::Leaf),
                         ("+Frond", GeneratorAddKind::Frond),
                         ("+Flower", GeneratorAddKind::Flower),
+                        ("+Wildflw", GeneratorAddKind::Wildflowers),
+                        ("+Bush", GeneratorAddKind::Bush),
+                        ("+Rose", GeneratorAddKind::RoseBush),
+                        ("+Vine", GeneratorAddKind::Vine),
+                        ("+Ivy", GeneratorAddKind::Ivy),
+                        ("+Liana", GeneratorAddKind::Liana),
+                        ("+Wisteria", GeneratorAddKind::Wisteria),
                         ("+Mesh", GeneratorAddKind::Mesh),
                     ];
                     for (i, (lbl, kind)) in gens.iter().enumerate() {
-                        if glass_pill_button(ui, None, lbl, false, t, col_w, 26.0).clicked() {
+                        if glass_pill_button(ui, None, lbl, false, t, col_w, 22.0).clicked() {
                             let (tab, _, nm) = self.session.add_generator(*kind);
                             self.active_tab = tab;
                             self.route = StudioRoute::Viewport;
@@ -642,7 +664,7 @@ impl NyadesTreeLiquidApp {
                             ui.end_row();
                         }
                     }
-                    if glass_pill_button(ui, None, "Open...", false, t, col_w, 26.0).clicked() {
+                    if glass_pill_button(ui, None, "Open...", false, t, col_w, 22.0).clicked() {
                         self.open_file_dialog();
                     }
                     ui.end_row();
@@ -682,7 +704,7 @@ impl NyadesTreeLiquidApp {
                         };
                         ui.label(egui::RichText::new(sync_txt).size(11.2).color(t.muted));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new("v0.5.0").font(FontId::monospace(11.0)).color(t.muted));
+                            ui.label(egui::RichText::new("v0.6.0").font(FontId::monospace(11.0)).color(t.muted));
                         });
                     });
                     let is_exact = self.session.exact_sample_path.is_some();
@@ -1202,21 +1224,22 @@ impl NyadesTreeLiquidApp {
         p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0_f32, soft_border(t)), StrokeKind::Inside);
 
         let nodes = [
-            (TabKind::Trunk, format!("Trunk ({})", self.session.project.trunks.len())),
-            (TabKind::Branch, format!("Branch ({})", self.session.project.branches.len())),
-            (TabKind::Leaf, format!("Leaf ({})", self.session.project.leaves.len())),
-            (TabKind::Mesh, format!("Mesh ({})", self.session.project.meshes.len())),
+            (TabKind::Trunk, format!("Tr ({})", self.session.project.trunks.len())),
+            (TabKind::Branch, format!("Br ({})", self.session.project.branches.len())),
+            (TabKind::Leaf, format!("Lf ({})", self.session.project.leaves.len())),
+            (TabKind::Vine, format!("Vn ({})", self.session.project.vines.len())),
+            (TabKind::Mesh, format!("Ms ({})", self.session.project.meshes.len())),
         ];
-        let step = (w - 16.0) / 4.0;
+        let step = (w - 14.0) / 5.0;
         let cy = rect.center().y;
-        for i in 0..3 {
-            let x0 = rect.left() + 8.0 + step * (i as f32 + 0.88);
-            let x1 = rect.left() + 8.0 + step * ((i + 1) as f32 + 0.12);
+        for i in 0..4 {
+            let x0 = rect.left() + 7.0 + step * (i as f32 + 0.88);
+            let x1 = rect.left() + 7.0 + step * ((i + 1) as f32 + 0.12);
             p.line_segment([Pos2::new(x0, cy), Pos2::new(x1, cy)], Stroke::new(1.3_f32, soft_border(t)));
         }
         for (i, (tab, lbl)) in nodes.into_iter().enumerate() {
-            let cx = rect.left() + 8.0 + step * (i as f32 + 0.5);
-            let nr = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(step - 8.0, 24.0));
+            let cx = rect.left() + 7.0 + step * (i as f32 + 0.5);
+            let nr = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(step - 6.0, 24.0));
             let resp = ui.interact(nr, Id::new(("qw_hnode", i)), Sense::click());
             let active = self.active_tab == tab;
             let fill = if active {
@@ -1261,18 +1284,45 @@ impl NyadesTreeLiquidApp {
                 self.draw_hierarchy_minimap(ui);
                 ui.add_space(6.0);
 
-                // 5-tab rounded segmented strip
+                // 6-tab rounded segmented strip (exact-width pills guaranteed flush inside inspector card)
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let tw = (inner.width() - 16.0) / 5.0;
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let tw = (inner.width() - 15.0) / 6.0;
                     for (lbl, tab) in [
                         ("Tree", TabKind::Tree),
                         ("Trunk", TabKind::Trunk),
                         ("Branch", TabKind::Branch),
                         ("Leaf", TabKind::Leaf),
+                        ("Vine", TabKind::Vine),
                         ("Mesh", TabKind::Mesh),
                     ] {
-                        if glass_pill_button(ui, None, lbl, self.active_tab == tab, t, tw, 28.0).clicked() {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, 26.0), Sense::click());
+                        let active = self.active_tab == tab;
+                        let p = ui.painter();
+                        let bg = if active {
+                            if t.solid {
+                                t.accent_soft
+                            } else if t.is_dark {
+                                Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 46)
+                            } else {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 220)
+                            }
+                        } else if resp.hovered() {
+                            soft_fill(t, 28, 175)
+                        } else {
+                            soft_fill(t, 14, 118)
+                        };
+                        let border = if active { t.accent } else if resp.hovered() { t.edge } else { soft_border(t) };
+                        p.rect_filled(r, CornerRadius::same(13), bg);
+                        p.rect_stroke(r, CornerRadius::same(13), Stroke::new(1.0_f32, border), StrokeKind::Inside);
+                        p.text(
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            lbl,
+                            if active { semibold_font(11.6) } else { FontId::proportional(11.4) },
+                            if active { t.accent_text } else { t.fg },
+                        );
+                        if resp.clicked() {
                             self.active_tab = tab;
                         }
                     }
@@ -1298,12 +1348,14 @@ impl NyadesTreeLiquidApp {
 
                 let mut changed = false;
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_max_width((inner.width() - 12.0).max(200.0));
                     ui.spacing_mut().item_spacing.y = 5.0;
                     match self.active_tab {
                         TabKind::Tree => changed |= self.draw_tab_tree(ui),
                         TabKind::Trunk => changed |= self.draw_tab_trunk(ui),
                         TabKind::Branch => changed |= self.draw_tab_branch(ui),
                         TabKind::Leaf => changed |= self.draw_tab_leaf(ui),
+                        TabKind::Vine => changed |= self.draw_tab_vine(ui),
                         TabKind::Mesh => changed |= self.draw_tab_mesh(ui),
                     }
                 });
@@ -1418,6 +1470,7 @@ impl NyadesTreeLiquidApp {
                 ("Branches", &mut g.show_branches),
                 ("Branchlets", &mut g.show_branchlets),
                 ("Leaves", &mut g.show_leaves),
+                ("Vines", &mut g.show_vines),
                 ("Meshes", &mut g.show_meshes),
             ] {
                 if glass_pill_button(ui, None, lbl, *flag, t, 72.0, 25.0).clicked() {
@@ -1575,8 +1628,65 @@ impl NyadesTreeLiquidApp {
         ch |= glass_slider(ui, "Prune Overlap", &mut lf.prune_overlap, 0.0, 100.0, 0, "%", t);
         ch |= glass_curve_editor(ui, "lf_len_c", "Leaf Size Curve", &mut lf.length_curve, t);
 
+        section_micro_header(ui, "3D flower corolla geometry", t);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for (lbl, st) in [
+                ("Card", FlowerStyle::Card),
+                ("Rose", FlowerStyle::Rose),
+                ("Lily", FlowerStyle::Lily),
+                ("Daisy", FlowerStyle::Daisy),
+                ("Lotus", FlowerStyle::Lotus),
+                ("Sunflw", FlowerStyle::Sunflower),
+                ("Hydran", FlowerStyle::Hydrangea),
+                ("Tulip", FlowerStyle::Tulip),
+                ("Wister", FlowerStyle::Wisteria),
+                ("Bell", FlowerStyle::Bell),
+            ] {
+                if glass_pill_button(ui, None, lbl, lf.flower_style == st, t, 58.0, 23.0).clicked() {
+                    lf.flower_style = st;
+                    if st != FlowerStyle::Card {
+                        lf.color_set_name.clear();
+                    }
+                    ch = true;
+                }
+            }
+        });
+        if lf.flower_style != FlowerStyle::Card {
+            let mut pet = lf.flower_petals as f32;
+            if glass_slider(ui, "Flower Petals", &mut pet, 4.0, 18.0, 0, "", t) {
+                lf.flower_petals = pet as u32;
+                ch = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                for (lbl, col) in [
+                    ("Crimson", [0.92, 0.16, 0.30]),
+                    ("Blush", [0.98, 0.56, 0.72]),
+                    ("Gold", [0.99, 0.78, 0.10]),
+                    ("Lilac", [0.74, 0.56, 0.98]),
+                    ("Periwinkle", [0.44, 0.58, 0.96]),
+                    ("Coral", [0.98, 0.42, 0.28]),
+                    ("Ivory", [0.99, 0.97, 0.92]),
+                ] {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+                    let c32 = Color32::from_rgb((col[0] * 255.0) as u8, (col[1] * 255.0) as u8, (col[2] * 255.0) as u8);
+                    ui.painter().circle_filled(r.center(), 9.0, c32);
+                    ui.painter().circle_stroke(r.center(), 9.5, Stroke::new(1.2_f32, if resp.hovered() { t.accent } else { soft_border(t) }));
+                    if resp.on_hover_text(lbl).clicked() {
+                        lf.color_tint = col;
+                        lf.color_set_name.clear();
+                        ch = true;
+                    }
+                }
+            });
+        }
+
         section_micro_header(ui, "Built-in PBR foliage swatches", t);
         ch |= Self::draw_proc_swatch_picker(&mut self.thumbs, ui, PROC_LEAF_URIS, &mut lf.texture, t);
+
+        section_micro_header(ui, "Built-in PBR flower swatches", t);
+        ch |= Self::draw_proc_swatch_picker(&mut self.thumbs, ui, PROC_FLOWER_URIS, &mut lf.texture, t);
 
         let cur_tex = lf.texture.diffuse.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).unwrap_or("None");
         egui::ComboBox::from_id_salt("qw_leaf_tex").selected_text(cur_tex).width(ui.available_width()).show_ui(ui, |ui| {
@@ -1596,6 +1706,131 @@ impl NyadesTreeLiquidApp {
                 }
             }
         });
+        ch
+    }
+
+    fn draw_tab_vine(&mut self, ui: &mut egui::Ui) -> bool {
+        let t = self.theme;
+        let mut ch = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for i in 0..self.session.project.vines.len() {
+                let nm = self.session.project.vines[i].name.clone();
+                if glass_pill_button(ui, None, &nm, self.session.project.selected_vine == i, t, 100.0, 25.0).clicked() {
+                    self.session.project.selected_vine = i;
+                }
+            }
+        });
+
+        if self.session.project.vines.is_empty() {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("No vine generators yet. Add one directly:").size(12.2).color(t.muted));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                for (lbl, kind) in [
+                    ("+Climbing Ivy", GeneratorAddKind::Ivy),
+                    ("+Wisteria", GeneratorAddKind::Wisteria),
+                    ("+Jungle Lianas", GeneratorAddKind::Liana),
+                    ("+Hanging Moss", GeneratorAddKind::HangingMoss),
+                    ("+Ground Creeper", GeneratorAddKind::Vine),
+                ] {
+                    if glass_pill_button(ui, None, lbl, false, t, 102.0, 26.0).clicked() {
+                        self.session.add_generator(kind);
+                        ch = true;
+                    }
+                }
+            });
+            return ch;
+        }
+
+        let idx = self.session.project.selected_vine.min(self.session.project.vines.len() - 1);
+        let vn = &mut self.session.project.vines[idx];
+
+        section_micro_header(ui, "Vine growth mode", t);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for (lbl, mode) in [
+                ("Helical", VineMode::HelicalClimb),
+                ("Hanging", VineMode::HangingCurtain),
+                ("Bridge", VineMode::CatenaryBridge),
+                ("Creeper", VineMode::GroundCreeper),
+            ] {
+                if glass_pill_button(ui, None, lbl, vn.mode == mode, t, 73.0, 25.0).clicked() {
+                    vn.mode = mode;
+                    ch = true;
+                }
+            }
+        });
+
+        section_micro_header(ui, "Strand geometry", t);
+        let mut cnt = vn.count as f32;
+        if glass_slider(ui, "Vine Strands", &mut cnt, 1.0, 64.0, 0, "", t) { vn.count = cnt as u32; ch = true; }
+        let mut segs = vn.segments as f32;
+        if glass_slider(ui, "Segments", &mut segs, 4.0, 48.0, 0, "", t) { vn.segments = segs as u32; ch = true; }
+        ch |= glass_slider(ui, "Length", &mut vn.length_m, 0.3, 6.0, 2, "m", t);
+        ch |= glass_slider(ui, "Stem Radius", &mut vn.radius_mm, 2.0, 45.0, 1, "mm", t);
+        if vn.mode == VineMode::HelicalClimb {
+            ch |= glass_slider(ui, "Helix Turns", &mut vn.helix_turns, 0.2, 8.0, 1, "", t);
+            ch |= glass_slider(ui, "Bark Hug Offset", &mut vn.hug_offset_mm, 0.0, 60.0, 1, "mm", t);
+        } else {
+            ch |= glass_slider(ui, "Sag / Curl", &mut vn.sag, 0.02, 1.1, 2, "", t);
+        }
+        ch |= glass_slider(ui, "Crinkliness", &mut vn.crinkliness, 0.0, 60.0, 1, "", t);
+        ch |= glass_slider(ui, "Attach Start", &mut vn.start_pct, 0.0, 95.0, 0, "%", t);
+        ch |= glass_slider(ui, "Attach End", &mut vn.end_pct, 5.0, 100.0, 0, "%", t);
+
+        section_micro_header(ui, "Vine leaves & 3D blooms", t);
+        let mut lv = vn.leaves_per_vine as f32;
+        if glass_slider(ui, "Leaves / Strand", &mut lv, 0.0, 60.0, 0, "", t) { vn.leaves_per_vine = lv as u32; ch = true; }
+        ch |= glass_slider(ui, "Leaf Size", &mut vn.leaf_size_m, 0.05, 0.65, 2, "m", t);
+        let mut fl = vn.flowers_per_vine as f32;
+        if glass_slider(ui, "Flowers / Strand", &mut fl, 0.0, 24.0, 0, "", t) { vn.flowers_per_vine = fl as u32; ch = true; }
+        if vn.flowers_per_vine > 0 {
+            ch |= glass_slider(ui, "Flower Size", &mut vn.flower_size_m, 0.04, 0.48, 2, "m", t);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for (lbl, st) in [
+                    ("Card", FlowerStyle::Card),
+                    ("Wister", FlowerStyle::Wisteria),
+                    ("Rose", FlowerStyle::Rose),
+                    ("Bell", FlowerStyle::Bell),
+                    ("Daisy", FlowerStyle::Daisy),
+                    ("Lily", FlowerStyle::Lily),
+                    ("Hydran", FlowerStyle::Hydrangea),
+                    ("Lotus", FlowerStyle::Lotus),
+                ] {
+                    if glass_pill_button(ui, None, lbl, vn.flower_style == st, t, 58.0, 23.0).clicked() {
+                        vn.flower_style = st;
+                        ch = true;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                for (lbl, col) in [
+                    ("Wisteria", [0.76, 0.62, 0.98]),
+                    ("Crimson", [0.92, 0.18, 0.34]),
+                    ("Coral", [0.96, 0.48, 0.30]),
+                    ("Ivory", [0.99, 0.97, 0.92]),
+                    ("Gold", [0.99, 0.78, 0.14]),
+                    ("Sky", [0.42, 0.58, 0.98]),
+                ] {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+                    let c32 = Color32::from_rgb((col[0] * 255.0) as u8, (col[1] * 255.0) as u8, (col[2] * 255.0) as u8);
+                    ui.painter().circle_filled(r.center(), 9.0, c32);
+                    ui.painter().circle_stroke(r.center(), 9.5, Stroke::new(1.2_f32, if resp.hovered() { t.accent } else { soft_border(t) }));
+                    if resp.on_hover_text(lbl).clicked() {
+                        vn.flower_color = col;
+                        ch = true;
+                    }
+                }
+            });
+        }
+
+        section_micro_header(ui, "Vine foliage PBR swatches", t);
+        ch |= Self::draw_proc_swatch_picker(&mut self.thumbs, ui, PROC_LEAF_URIS, &mut vn.leaf_texture, t);
         ch
     }
 
@@ -1902,16 +2137,38 @@ impl NyadesTreeLiquidApp {
                 ui.set_max_size(inner.size());
 
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("24 Built-in Procedural Species (Zero External Assets)").font(semibold_font(15.0)).color(t.fg));
+                    ui.label(
+                        egui::RichText::new(format!("{} Built-in Procedural Species (Trees, Bushes, Flowers & Vines)", PRESET_NAMES.len()))
+                            .font(semibold_font(15.0))
+                            .color(t.fg),
+                    );
                 });
                 ui.add_space(6.0);
 
-                // 1-click Biome Pack strip
+                // Category filter pills (All, Trees, Bushes, Flowers, Vines)
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                    for cat in ["All", "Trees", "Bushes", "Flowers", "Vines"] {
+                        let cnt = if cat == "All" {
+                            PRESET_NAMES.len()
+                        } else {
+                            PRESET_NAMES.iter().filter(|n| preset_category(n) == cat).count()
+                        };
+                        let lbl = format!("{cat} ({cnt})");
+                        if glass_pill_button(ui, None, &lbl, self.preset_category_filter == cat, t, 78.0, 25.0).clicked() {
+                            self.preset_category_filter = cat.to_string();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+
+                // 1-click Biome Pack strip (8 biomes)
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                     ui.label(egui::RichText::new("Export Biome Pack:").size(12.0).color(t.muted));
                     for &b in BIOME_NAMES {
                         let nice = b.replace('_', " ");
-                        if glass_pill_button(ui, None, &nice, false, t, 88.0, 24.0).clicked() {
+                        if glass_pill_button(ui, None, &nice, false, t, 96.0, 24.0).clicked() {
                             biome_export = Some(b);
                         }
                     }
@@ -1922,8 +2179,14 @@ impl NyadesTreeLiquidApp {
                     let avail_w = ui.available_width().max(520.0);
                     let cols = ((avail_w / 255.0).floor() as usize).max(2);
                     let cw = ((avail_w - (cols as f32 - 1.0) * 10.0 - 8.0) / cols as f32).max(200.0);
+                    let filtered: Vec<&'static str> = PRESET_NAMES
+                        .iter()
+                        .copied()
+                        .filter(|n| self.preset_category_filter == "All" || preset_category(n) == self.preset_category_filter)
+                        .collect();
                     egui::Grid::new("qw_presets_grid").num_columns(cols).spacing([10.0, 10.0]).show(ui, |ui| {
-                        for (i, &name) in PRESET_NAMES.iter().enumerate() {
+                        for (i, name) in filtered.iter().copied().enumerate() {
+                            let cat = preset_category(name);
                             let (r, resp) = ui.allocate_exact_size(Vec2::new(cw, 78.0), Sense::click());
                             let p = ui.painter();
                             let bg = if t.is_dark {
@@ -1947,7 +2210,7 @@ impl NyadesTreeLiquidApp {
 
                             let tx = thumb_r.right() + 12.0;
                             p.text(Pos2::new(tx, r.top() + 26.0), Align2::LEFT_CENTER, name.replace('_', " "), semibold_font(14.0), t.fg);
-                            p.text(Pos2::new(tx, r.top() + 48.0), Align2::LEFT_CENTER, "Procedural PBR · <1 ms", FontId::proportional(11.4), t.muted);
+                            p.text(Pos2::new(tx, r.top() + 48.0), Align2::LEFT_CENTER, format!("{cat} · Procedural PBR"), FontId::proportional(11.4), t.muted);
                             if resp.clicked() {
                                 picked = Some(name);
                             }
@@ -2246,7 +2509,7 @@ impl eframe::App for NyadesTreeLiquidApp {
         let pad = 12.0;
         let sidebar_w = 216.0;
         let header_h = 56.0;
-        let inspector_w = 348.0;
+        let inspector_w = 362.0;
 
         let sidebar_rect = Rect::from_min_max(
             Pos2::new(screen.left() + pad, screen.top() + pad),

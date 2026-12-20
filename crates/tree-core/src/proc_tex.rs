@@ -28,6 +28,7 @@ pub const PROC_BARK_URIS: &[&str] = &[
     "proc://bark/beech_smooth",
     "proc://bark/sakura_lenticel",
     "proc://bark/mossy_ancient",
+    "proc://bark/vine_green",
 ];
 
 pub const PROC_LEAF_URIS: &[&str] = &[
@@ -38,6 +39,19 @@ pub const PROC_LEAF_URIS: &[&str] = &[
     "proc://leaf/sakura_blossom",
     "proc://leaf/palm_frond",
     "proc://leaf/fern_blade",
+    "proc://leaf/ivy_heart",
+    "proc://leaf/boxwood_dense",
+    "proc://leaf/rose_foliage",
+    "proc://leaf/hanging_moss",
+];
+
+pub const PROC_FLOWER_URIS: &[&str] = &[
+    "proc://flower/rose_bloom",
+    "proc://flower/wisteria_raceme",
+    "proc://flower/hydrangea_cluster",
+    "proc://flower/daisy_meadow",
+    "proc://flower/sunflower_head",
+    "proc://flower/lavender_spike",
 ];
 
 #[derive(Clone)]
@@ -125,6 +139,8 @@ fn synthesize_set_uncached(key: &str, size: u32) -> Option<ProceduralPbrSet> {
     if let Some(style) = key.strip_prefix("proc://bark/") {
         Some(synth_bark(style, size))
     } else if let Some(style) = key.strip_prefix("proc://leaf/") {
+        Some(synth_leaf_card(style, size))
+    } else if let Some(style) = key.strip_prefix("proc://flower/") {
         Some(synth_leaf_card(style, size))
     } else {
         None
@@ -313,6 +329,16 @@ fn synth_bark(style: &str, size: u32) -> ProceduralPbrSet {
                     let col = lerp3(bark, [0.22, 0.38, 0.16], moss * 0.85);
                     let h = (ridge * 0.68 + fine * 0.22 + moss * 0.12).clamp(0.0, 1.0);
                     let r = (0.78 + crevice * 0.16 + moss * 0.12).clamp(0.60, 0.98);
+                    (col, h, r)
+                }
+                "vine_green" => {
+                    let fiber = (uw * TAU * 16.0 + tile_fbm(uw, v, 6, 8, 3, 1013) * 3.0).sin() * 0.5 + 0.5;
+                    let fine = tile_fbm(u, v, 14, 18, 4, 1049);
+                    let woody = smooth(((tile_fbm(u, v, 4, 4, 3, 1087) - 0.52) / 0.28).clamp(0.0, 1.0));
+                    let green_stem = lerp3([0.20, 0.34, 0.14], [0.34, 0.48, 0.20], fiber * 0.65 + fine * 0.35);
+                    let col = lerp3(green_stem, [0.34, 0.27, 0.18], woody * 0.58);
+                    let h = (0.45 + fiber * 0.32 + fine * 0.18).clamp(0.0, 1.0);
+                    let r = (0.56 + woody * 0.26).clamp(0.42, 0.92);
                     (col, h, r)
                 }
                 _ => {
@@ -599,6 +625,209 @@ fn synth_leaf_card(style: &str, size: u32) -> ProceduralPbrSet {
                         merge(eval_single_leaf(px, py, cx, cy, ang, l, w, 0.0, [0.34, 0.56, 0.20], [0.58, 0.76, 0.30]));
                     }
                 }
+                "ivy_heart" => {
+                    // Glossy 3-lobed emerald English Ivy trailing spray
+                    let ivies = [
+                        (0.48f32, 0.20f32, PI * 0.5 - 0.92, 0.28f32, 0.24f32),
+                        (0.52, 0.26, PI * 0.5 + 0.90, 0.28, 0.24),
+                        (0.48, 0.46, PI * 0.5 - 0.72, 0.30, 0.26),
+                        (0.52, 0.52, PI * 0.5 + 0.74, 0.29, 0.25),
+                        (0.49, 0.72, PI * 0.5 - 0.35, 0.25, 0.22),
+                        (0.51, 0.75, PI * 0.5 + 0.32, 0.24, 0.21),
+                    ];
+                    for &(cx, cy, ang, l, w) in &ivies {
+                        merge(eval_single_leaf(px, py, cx, cy, ang, l, w, 3.0, [0.10, 0.32, 0.14], [0.22, 0.50, 0.20]));
+                    }
+                }
+                "boxwood_dense" => {
+                    // Tight dense rounded ornamental hedge cluster
+                    let pairs = [
+                        (0.46, 0.14, PI * 0.5 - 1.0, 0.19, 0.13), (0.54, 0.16, PI * 0.5 + 1.0, 0.19, 0.13),
+                        (0.44, 0.30, PI * 0.5 - 0.85, 0.22, 0.15), (0.56, 0.32, PI * 0.5 + 0.85, 0.22, 0.15),
+                        (0.43, 0.46, PI * 0.5 - 0.70, 0.23, 0.15), (0.57, 0.48, PI * 0.5 + 0.70, 0.23, 0.15),
+                        (0.45, 0.62, PI * 0.5 - 0.55, 0.21, 0.14), (0.55, 0.64, PI * 0.5 + 0.55, 0.21, 0.14),
+                        (0.48, 0.76, PI * 0.5 - 0.25, 0.18, 0.12), (0.52, 0.78, PI * 0.5 + 0.25, 0.18, 0.12),
+                        (0.32, 0.42, PI * 0.5 - 1.15, 0.20, 0.14), (0.68, 0.44, PI * 0.5 + 1.15, 0.20, 0.14),
+                    ];
+                    for &(cx, cy, ang, l, w) in &pairs {
+                        merge(eval_single_leaf(px, py, cx, cy, ang, l, w, 0.0, [0.14, 0.36, 0.13], [0.34, 0.60, 0.22]));
+                    }
+                }
+                "rose_foliage" => {
+                    // Glossy compound rose leaves with subtle reddish-bronze new-growth tips
+                    let sprig = [
+                        (0.48, 0.22, PI * 0.5 - 0.95, 0.27, 0.16),
+                        (0.52, 0.24, PI * 0.5 + 0.95, 0.27, 0.16),
+                        (0.48, 0.48, PI * 0.5 - 0.78, 0.29, 0.17),
+                        (0.52, 0.50, PI * 0.5 + 0.78, 0.29, 0.17),
+                        (0.50, 0.68, PI * 0.5, 0.28, 0.17),
+                    ];
+                    for &(cx, cy, ang, l, w) in &sprig {
+                        merge(eval_single_leaf(px, py, cx, cy, ang, l, w, 6.0, [0.13, 0.32, 0.14], [0.32, 0.44, 0.18]));
+                    }
+                }
+                "hanging_moss" => {
+                    // Wispy cascading Spanish moss / lichen tendrils hanging from top to bottom
+                    for s in 0..9 {
+                        let sx = 0.20 + (s as f32 / 8.0) * 0.60;
+                        let wave = (py * 14.0 + s as f32 * 1.9).sin() * 0.032;
+                        let dx = (px - (sx + wave)).abs();
+                        let len_env = (1.0 - (1.0 - py) * (0.45 + 0.55 * ((s * 37) % 5) as f32 / 4.0)).clamp(0.0, 1.0);
+                        let tw = 0.022 * (0.4 + 0.6 * (py * 22.0 + s as f32).sin().abs()) * len_env;
+                        if dx < tw * 1.4 && py > 0.08 {
+                            let a = smooth(((tw * 1.3 - dx) / (tw * 0.7).max(0.004)).clamp(0.0, 1.0)) * smooth(((py - 0.08) / 0.15).clamp(0.0, 1.0));
+                            if a > 0.08 {
+                                let col = lerp3([0.36, 0.46, 0.32], [0.64, 0.72, 0.56], py * 0.6 + tile_noise(px, py, 12, 12, 71) * 0.4);
+                                merge(Some(LeafSample { alpha: a, color: col, height: 0.60, roughness: 0.85, translucency: 0.55 }));
+                            }
+                        }
+                    }
+                }
+                "rose_bloom" => {
+                    // Layered crimson-velvet spiral rose rosette + emerald sepal leaves
+                    for &(ang, l, w) in &[(0.4, 0.38, 0.16), (2.5, 0.38, 0.16), (4.6, 0.38, 0.16), (1.4, 0.34, 0.15), (3.5, 0.34, 0.15)] {
+                        merge(eval_single_leaf(px, py, 0.5, 0.5, ang, l, w, 0.0, [0.12, 0.34, 0.14], [0.22, 0.48, 0.18]));
+                    }
+                    let dx = px - 0.5;
+                    let dy = py - 0.5;
+                    let r = (dx * dx + dy * dy).sqrt();
+                    let theta = dy.atan2(dx);
+                    if r < 0.37 {
+                        let ring1 = 0.33 + 0.032 * (theta * 5.0).cos();
+                        let spiral = ((r * 26.0 - theta * 1.6).sin() * 0.5 + 0.5).powf(0.8);
+                        let a = smooth(((ring1 - r) / 0.035).clamp(0.0, 1.0));
+                        if a > 0.04 {
+                            let core_dark = lerp3([0.42, 0.03, 0.09], [0.88, 0.12, 0.24], (r / 0.32).clamp(0.0, 1.0));
+                            let col = lerp3(core_dark, [0.98, 0.38, 0.48], spiral * 0.55);
+                            merge(Some(LeafSample { alpha: a, color: col, height: 0.58 + spiral * 0.30, roughness: 0.38, translucency: 0.72 }));
+                        }
+                    }
+                }
+                "wisteria_raceme" => {
+                    // Cascading lavender-violet-white pendulous Wisteria raceme
+                    let mut seed_i = 0u32;
+                    for row in 0..11 {
+                        let t = row as f32 / 10.0; // 0 = base/top, 1 = tip
+                        let cy = 0.88 - t * 0.78;
+                        let spread = (1.0 - t * 0.72) * 0.18;
+                        let buds = if row < 7 { 3 } else { 2 };
+                        for b in 0..buds {
+                            seed_i += 1;
+                            let bx = 0.50 + ((b as f32 / (buds - 1).max(1) as f32) - 0.5) * 2.0 * spread
+                                + ((seed_i as f32 * 2.3).sin() * 0.03);
+                            let by = cy + ((seed_i as f32 * 3.1).cos() * 0.025);
+                            let fr = (0.075 - t * 0.022).max(0.042);
+                            let dx = (px - bx) * 1.15;
+                            let dy = py - by;
+                            let r = (dx * dx + dy * dy).sqrt();
+                            if r < fr {
+                                let a = smooth(((fr - r) / (fr * 0.28)).clamp(0.0, 1.0));
+                                let col = lerp3(
+                                    lerp3([0.46, 0.30, 0.82], [0.76, 0.62, 0.96], t * 0.65 + (r / fr) * 0.35),
+                                    [0.98, 0.94, 1.0],
+                                    (1.0 - (dy / fr + 0.5).clamp(0.0, 1.0)) * 0.45,
+                                );
+                                merge(Some(LeafSample { alpha: a, color: col, height: 0.65 + (1.0 - r / fr) * 0.25, roughness: 0.35, translucency: 0.86 }));
+                            }
+                        }
+                    }
+                }
+                "hydrangea_cluster" => {
+                    // Dense spherical sky-blue / periwinkle / lilac 4-petal hydrangea umbel
+                    let florets = [
+                        (0.50f32, 0.52f32, 0.13f32, 0.2f32, 0.0f32),
+                        (0.32, 0.54, 0.125, 0.8, 0.3), (0.68, 0.54, 0.125, 0.5, 0.6),
+                        (0.40, 0.70, 0.125, 1.1, 0.8), (0.60, 0.70, 0.125, 0.3, 0.2),
+                        (0.38, 0.36, 0.12, 0.6, 0.5), (0.62, 0.36, 0.12, 1.3, 0.9),
+                        (0.24, 0.42, 0.11, 0.4, 0.7), (0.76, 0.42, 0.11, 0.9, 0.4),
+                        (0.50, 0.80, 0.115, 0.7, 0.1), (0.50, 0.28, 0.11, 1.0, 0.5),
+                    ];
+                    for &(fx, fy, fr, rot, hue_mix) in &florets {
+                        let dx = px - fx;
+                        let dy = py - fy;
+                        let r = (dx * dx + dy * dy).sqrt();
+                        if r < fr * 1.1 {
+                            let theta = dy.atan2(dx) + rot;
+                            let rad = fr * (0.55 + 0.45 * (theta * 4.0).cos().abs());
+                            if r < rad {
+                                let a = smooth(((rad - r) / (fr * 0.18)).clamp(0.0, 1.0));
+                                let base = lerp3([0.44, 0.66, 0.98], [0.74, 0.58, 0.96], hue_mix);
+                                let col = if r < fr * 0.20 {
+                                    [0.95, 0.96, 0.82]
+                                } else {
+                                    lerp3(base, [0.92, 0.95, 1.0], (r / fr) * 0.35)
+                                };
+                                merge(Some(LeafSample { alpha: a, color: col, height: 0.62 + (1.0 - r / fr) * 0.26, roughness: 0.38, translucency: 0.80 }));
+                            }
+                        }
+                    }
+                }
+                "daisy_meadow" => {
+                    // Crisp white multi-petal daisies + golden centers + green meadow leaves
+                    for &(cx, cy, ang) in &[(0.48, 0.18, 2.2), (0.52, 0.20, 0.9), (0.46, 0.40, 2.5), (0.54, 0.42, 0.6)] {
+                        merge(eval_single_leaf(px, py, cx, cy, ang, 0.26, 0.11, 0.0, [0.20, 0.46, 0.16], [0.34, 0.64, 0.22]));
+                    }
+                    for &(fx, fy, fr) in &[(0.50f32, 0.72f32, 0.20f32), (0.28, 0.50, 0.14), (0.72, 0.52, 0.14)] {
+                        let dx = px - fx;
+                        let dy = py - fy;
+                        let r = (dx * dx + dy * dy).sqrt();
+                        if r < fr * 1.08 {
+                            let theta = dy.atan2(dx);
+                            let rad = fr * (0.46 + 0.54 * (theta * 11.0).cos().abs().powf(0.65));
+                            if r < rad {
+                                let a = smooth(((rad - r) / (fr * 0.12)).clamp(0.0, 1.0));
+                                let col = if r < fr * 0.30 {
+                                    lerp3([0.96, 0.72, 0.08], [0.82, 0.50, 0.04], r / (fr * 0.30))
+                                } else {
+                                    lerp3([0.94, 0.96, 0.98], [1.0, 1.0, 1.0], (r / fr).clamp(0.0, 1.0))
+                                };
+                                merge(Some(LeafSample { alpha: a, color: col, height: 0.66 + (1.0 - r / fr) * 0.22, roughness: 0.36, translucency: 0.78 }));
+                            }
+                        }
+                    }
+                }
+                "sunflower_head" => {
+                    // Radiant golden sunflower double-petal ring + dark spiral seed disc
+                    let dx = px - 0.5;
+                    let dy = py - 0.5;
+                    let r = (dx * dx + dy * dy).sqrt();
+                    let theta = dy.atan2(dx);
+                    if r < 0.47 {
+                        let rad = 0.28 + 0.18 * (theta * 16.0).cos().abs().powf(0.6);
+                        if r < rad {
+                            let a = smooth(((rad - r) / 0.03).clamp(0.0, 1.0));
+                            let col = if r < 0.21 {
+                                let seeds = ((r * 62.0 + theta * 5.0).sin() * (r * 62.0 - theta * 8.0).cos()).abs();
+                                lerp3([0.16, 0.10, 0.05], [0.40, 0.26, 0.09], seeds * 0.8 + (r / 0.21) * 0.2)
+                            } else {
+                                lerp3([0.92, 0.58, 0.05], [1.0, 0.86, 0.14], ((r - 0.21) / 0.25).clamp(0.0, 1.0))
+                            };
+                            merge(Some(LeafSample { alpha: a, color: col, height: 0.58 + (1.0 - r * 1.5).clamp(0.0, 0.35), roughness: 0.45, translucency: 0.65 }));
+                        }
+                    }
+                }
+                "lavender_spike" => {
+                    // Tall fragrant purple lavender flower spike whorls + silvery stem
+                    for i in 0..9 {
+                        let t = i as f32 / 8.0;
+                        let cy = 0.34 + t * 0.56;
+                        let w_rad = (0.095 * (1.0 - t * 0.45)).max(0.045);
+                        for side in [-1.0f32, 0.0, 1.0] {
+                            let bx = 0.50 + side * w_rad * 0.55;
+                            let dx = (px - bx) * 1.2;
+                            let dy = (py - cy) * 0.85;
+                            let r = (dx * dx + dy * dy).sqrt();
+                            if r < w_rad {
+                                let a = smooth(((w_rad - r) / (w_rad * 0.26)).clamp(0.0, 1.0));
+                                let col = lerp3([0.38, 0.22, 0.72], [0.70, 0.54, 0.96], (1.0 - r / w_rad) * 0.7 + t * 0.3);
+                                merge(Some(LeafSample { alpha: a, color: col, height: 0.65 + (1.0 - r / w_rad) * 0.25, roughness: 0.44, translucency: 0.72 }));
+                            }
+                        }
+                    }
+                    for side in [-1.0f32, 1.0] {
+                        merge(eval_single_leaf(px, py, 0.50, 0.12, PI * 0.5 - side * 0.35, 0.28, 0.045, 0.0, [0.34, 0.46, 0.38], [0.50, 0.62, 0.52]));
+                    }
+                }
                 _ => {
                     // oak_cluster (rich multi-leaf lobed hardwood sprig)
                     let sprig = [
@@ -628,6 +857,12 @@ fn synth_leaf_card(style: &str, size: u32) -> ProceduralPbrSet {
                 // Edge-bleed green/pink RGB under alpha=0 so bilinear mipmapping never bleeds black halos!
                 let bleed = match style {
                     "sakura_blossom" => [0.96, 0.78, 0.84],
+                    "rose_bloom" => [0.84, 0.14, 0.26],
+                    "wisteria_raceme" | "lavender_spike" => [0.62, 0.46, 0.88],
+                    "hydrangea_cluster" => [0.56, 0.70, 0.96],
+                    "daisy_meadow" => [0.96, 0.96, 0.94],
+                    "sunflower_head" => [0.96, 0.74, 0.12],
+                    "hanging_moss" => [0.50, 0.58, 0.44],
                     "maple_autumn" => [0.84, 0.34, 0.14],
                     "spruce_needles" => [0.18, 0.34, 0.17],
                     _ => [0.26, 0.46, 0.18],

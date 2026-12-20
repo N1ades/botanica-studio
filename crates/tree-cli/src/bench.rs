@@ -187,11 +187,16 @@ pub fn run_benchmark(cases: usize, cache_dir: &Path) -> BenchmarkReport {
             proj.trunks.truncate(1);
             proj.branches.clear();
             proj.leaves.clear();
+            proj.vines.clear();
             proj.meshes.clear();
+            proj.space_colonization.enabled = false;
+            proj.macro_env.age = 0.5;
             proj.general.global_tree_scale = target_height_m * 100.0;
             proj.general.scale_xyz = [100.0, 100.0, 100.0];
             let t = &mut proj.trunks[0];
+            t.visible = true;
             t.count = 1;
+            t.length_mode = DistributionMode::Constant;
             t.length = 100.0;
             t.gravity = 0.0;
             t.seek_sun = 0.0;

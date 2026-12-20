@@ -946,6 +946,8 @@ uniform sampler2D u_shadow_map;
 
 uniform vec3 u_base_color;
 uniform int u_alpha_test;
+uniform int u_has_tex;
+uniform int u_double_sided;
 uniform int u_has_normal;
 uniform int u_shadows_on;
 uniform int u_mode;
@@ -1048,16 +1050,18 @@ void main() {
     float rough = clamp(texture(u_rough_tex, v_uv).r, 0.18, 0.98);
     float trans = texture(u_trans_tex, v_uv).r;
 
-    vec3 albedo = (eff_mode == 0) ? (u_base_color * v_color.rgb) : (tex.rgb * mix(vec3(1.0), u_base_color * v_color.rgb, 0.45));
-    float diff = (u_alpha_test != 0) ? wrap : max((dot(N, L) + 0.15) / 1.15, 0.0);
+    vec3 albedo = (eff_mode == 0 || u_has_tex == 0)
+        ? (u_base_color * v_color.rgb)
+        : (tex.rgb * mix(vec3(1.0), u_base_color * v_color.rgb, 0.45));
+    float diff = (u_alpha_test != 0 || u_double_sided != 0) ? wrap : max((dot(N, L) + 0.15) / 1.15, 0.0);
 
     // Subtle GGX-like microfacet specular highlight
     float shininess = mix(42.0, 4.0, rough * rough);
     float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.28, 0.03, rough) * shadow * ndl;
 
-    // Leaf Subsurface Scattering (warm backlit translucency glow through foliage!)
+    // Leaf & 3D Flower Petal Subsurface Scattering (warm backlit translucency glow!)
     vec3 sss = vec3(0.0);
-    if (u_alpha_test != 0) {
+    if (u_alpha_test != 0 || u_double_sided != 0) {
         float back = pow(clamp(dot(V, -L + N * 0.42), 0.0, 1.0), 3.0);
         float sss_amt = (0.28 + 0.52 * trans) * (0.35 + 0.65 * shadow);
         sss = albedo * u_sun_color * (back * sss_amt * 1.15);
@@ -2016,6 +2020,8 @@ impl LiquidGlassRenderer {
                 let loc_model = gl.get_uniform_location(self.tree_prog, "u_model");
                 let loc_base = gl.get_uniform_location(self.tree_prog, "u_base_color");
                 let loc_alpha = gl.get_uniform_location(self.tree_prog, "u_alpha_test");
+                let loc_has_tex = gl.get_uniform_location(self.tree_prog, "u_has_tex");
+                let loc_ds = gl.get_uniform_location(self.tree_prog, "u_double_sided");
                 let loc_has_n = gl.get_uniform_location(self.tree_prog, "u_has_normal");
 
                 for model in &instances {
@@ -2038,6 +2044,8 @@ impl LiquidGlassRenderer {
 
                         gl.uniform_3_f32(loc_base.as_ref(), sm.base_color[0], sm.base_color[1], sm.base_color[2]);
                         gl.uniform_1_i32(loc_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
+                        gl.uniform_1_i32(loc_has_tex.as_ref(), if sm.tex_diffuse.is_some() { 1 } else { 0 });
+                        gl.uniform_1_i32(loc_ds.as_ref(), if sm.double_sided { 1 } else { 0 });
                         gl.uniform_1_i32(loc_has_n.as_ref(), if has_n { 1 } else { 0 });
                         gl.bind_vertex_array(Some(sm.vao));
                         gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
