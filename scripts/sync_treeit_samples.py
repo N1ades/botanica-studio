@@ -2,7 +2,7 @@
 
 Uses the clean, unmodified headless `treeitMCP` engine on an isolated Win32 desktop
 to export each sample via Tree It's native `File -> Export -> Wavefront [obj]`,
-then converts each OBJ+MTL into `sample_cache/<key>.ntreemesh` using `nyades-tree.exe`.
+then converts each OBJ+MTL into `sample_cache/<key>.ntreemesh` using `botanica.exe`.
 """
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ import sys
 import time
 from pathlib import Path
 
-NYADES_TREE_ROOT = Path(__file__).resolve().parents[1]
-TREEIT_MCP_ROOT = Path(os.environ.get("TREEIT_MCP_ROOT", str(NYADES_TREE_ROOT.parent / "treeit-mcp")))
+BOTANICA_ROOT = Path(__file__).resolve().parents[1]
+TREEIT_MCP_ROOT = Path(os.environ.get("TREEIT_MCP_ROOT", str(BOTANICA_ROOT.parent / "treeit-mcp")))
 SAMPLES_LIB = Path(os.environ.get("TREEIT_SAMPLES_LIB", r"C:\Program Files (x86)\Tree It\Trees\samples Library"))
-CACHE_DIR = NYADES_TREE_ROOT / "sample_cache"
+CACHE_DIR = BOTANICA_ROOT / "sample_cache"
 RAW_OBJ_DIR = CACHE_DIR / "raw_obj"
-CLI_EXE = NYADES_TREE_ROOT / "target" / "release" / "nyades-tree.exe"
+CLI_EXE = BOTANICA_ROOT / "target" / "release" / "botanica.exe"
 
 sys.path.insert(0, str(TREEIT_MCP_ROOT))
 from treeit_mcp.engine import TreeItEngine  # noqa: E402

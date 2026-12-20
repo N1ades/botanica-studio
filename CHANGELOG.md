@@ -16,7 +16,8 @@ Improvements:
 • Upgraded all built-in procedural PBR textures to 512x512 with 23 new species sets (47 sets total), including five-lobed English ivy, fenestrated Monstera, sweet basil, tiger-banded snake plant, bearded wheat, pampas plumes, and corn tassels.
 • Added two new multi-species Biome Packs (Kitchen Garden and Wild Grassland, 10 biomes total) and expanded Species gallery filters for Grasses, Plants, and Veggies.
 • Added a timber pergola frame with climbing post vines for standalone Hanging Ivy curtains, arching bramble canes with Arch Height control, and one-click Grass, Herb, and Veggie generators in the Studio sidebar.
-• Added a built-in GPU --screenshot command flag to Nyades Tree Studio for instant high-resolution captures.
+• Rebranded the application, CLI (botanica), Studio GUI (botanica-studio), MCP server, and WebAssembly studio to Botanica Studio.
+• Added a built-in GPU --screenshot command flag to Botanica Studio for instant high-resolution captures.
 
 Performance:
 • Cut average mesh build time by 34% across all 56 species (270.2 us average, 200.1 us median) while maintaining a 100% pass rate across 1,000 randomized stress tests.
@@ -39,7 +40,7 @@ Fixes:
 | Built-In Species / Biome Packs | 38 species / 8 biomes | 56 species / 10 biomes | Trees (23), Bushes (6), Grasses (6), Flowers (7), Plants (3), Vines (5), Veggies (6) |
 | Procedural PBR Texture Sets | 24 × 256px | 47 × 512px | 8 bark + 32 foliage/herb/crop + 7 floral sets w/ 8-pass edge bleed |
 | 3D Flower Corollas / Botanical Primitives | 9 / 0 | 13 / 8 | Rounded `petal_soft` PBR + 8 sculpted multi-part veggie/rosette meshes |
-| Randomized Stress Pass Rate | 1,000 / 1,000 (100%) | 1,000 / 1,000 (100%) | `nyades-tree bench --cases 1000` (`0.0019 mm` max height err) |
+| Randomized Stress Pass Rate | 1,000 / 1,000 (100%) | 1,000 / 1,000 (100%) | `botanica bench --cases 1000` (`0.0019 mm` max height err) |
 | Procedural Mesh Build Avg / P50 | 408.7 µs / 192.6 µs | 270.2 µs / 200.1 µs | 34% faster average across all 56 species (`99.8% < 1 ms`) |
 | Parameter Set Latency Avg | 0.37 µs | 0.32 µs | 6,000 dynamic reflection mutations (`p95 = 0.8 µs`) |
 | Exact 1:1 Tree It Sample Load | 270.8 µs avg | 162.7 µs avg | 46 / 46 `.ntreemesh` samples verified |

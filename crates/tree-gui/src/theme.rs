@@ -164,6 +164,13 @@ impl AppThemeSettings {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
+        base.join("BotanicaStudio").join("appearance.json")
+    }
+
+    fn legacy_settings_path() -> PathBuf {
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
         base.join("NyadesTree").join("appearance.json")
     }
 
@@ -186,7 +193,9 @@ impl AppThemeSettings {
     }
 
     pub fn load_or_default() -> Self {
-        let Ok(txt) = std::fs::read_to_string(Self::settings_path()) else {
+        let Ok(txt) = std::fs::read_to_string(Self::settings_path())
+            .or_else(|_| std::fs::read_to_string(Self::legacy_settings_path()))
+        else {
             return Self::default();
         };
         Self::parse_tolerant(&txt)

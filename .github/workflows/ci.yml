@@ -37,18 +37,18 @@ jobs:
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then
-            ./target/release/nyades-tree.exe bench --cases 1000
+            ./target/release/botanica.exe bench --cases 1000
           else
-            ./target/release/nyades-tree bench --cases 1000
+            ./target/release/botanica bench --cases 1000
           fi
 
       - name: Upload release bundle artifact
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
-          name: nyades-tree-${{ runner.os }}
+          name: botanica-studio-${{ runner.os }}
           path: |
-            target/release/nyades-tree*
+            target/release/botanica*
             !target/release/*.d
             !target/release/*.pdb
             assets/BeyondSymbols.ttf
@@ -69,5 +69,5 @@ jobs:
           cp crates/tree-wasm/target/wasm32-unknown-unknown/release/tree_wasm.wasm web/tree_wasm.wasm
       - uses: actions/upload-artifact@v4
         with:
-          name: nyades-tree-web-studio
+          name: botanica-studio-web
           path: web/

@@ -1,9 +1,9 @@
-# Nyades Tree v0.7.0
+# Botanica Studio v0.7.0
 
 Clean-room native Rust 3D procedural **trees, bushes, grasses, culinary herbs, flowers, houseplants, vines & vegetable crops** generator, sub-millisecond CLI & 40-tool stdio MCP server with Live Hot-Sync, exact 1-to-1 Tree It `samples Library` loader, 47 zero-asset 512×512 procedural PBR textures, **Apple Liquid Glass (Quota Watch edition)** OpenGL 3.3 Desktop Studio, and **256 KB WebAssembly WebGL2 Studio**.
 
 <p align="center">
-  <img src="docs/preview-wisteria-vines.png" alt="Nyades Tree Studio v0.7 — Cascading 3D Wisteria Tree & Dedicated Vine Inspector Tab" width="100%">
+  <img src="docs/preview-wisteria-vines.png" alt="Botanica Studio v0.7 — Cascading 3D Wisteria Tree & Dedicated Vine Inspector Tab" width="100%">
 </p>
 
 <details>
@@ -17,7 +17,7 @@ Clean-room native Rust 3D procedural **trees, bushes, grasses, culinary herbs, f
   <img src="docs/preview-sunflower.png" alt="Sunflower — Matte Fibonacci Seed Discs, Ochre Pollen Rings & Nodding Stalks in Ocean Liquid Glass" width="100%">
   <img src="docs/preview-wildflower-meadow.png" alt="Wildflower Meadow — Multi-Species 3D Daisies, Bluebells & Coral Tulips" width="100%">
   <img src="docs/preview-presets-56.png" alt="56 Built-In Procedural Species Gallery with 8 Category Filters & 10 Biome Packs" width="100%">
-  <img src="docs/preview-studio-dark.png" alt="Nyades Tree Studio — Sakura PBR + Leaf SSS + PCF Shadows + 1.75m Scale Reference" width="100%">
+  <img src="docs/preview-studio-dark.png" alt="Botanica Studio — Sakura PBR + Leaf SSS + PCF Shadows + 1.75m Scale Reference" width="100%">
   <img src="docs/preview-split-bonsai.png" alt="Light Liquid Glass — Space Colonization Bonsai & A/B Split-Screen PBR/Wireframe Curtain" width="100%">
   <img src="docs/preview-grove-snow.png" alt="Ocean Liquid Glass — 3×3 Instanced Forest Grove & Snow Accumulation" width="100%">
   <img src="docs/preview-breed-3x3.png" alt="Evolutionary Breed 3×3 Mutation Gallery" width="100%">
@@ -54,13 +54,13 @@ Clean-room native Rust 3D procedural **trees, bushes, grasses, culinary herbs, f
 - **Single-File LODGroup Export**: Packs `LOD0..LOD3` (with automatic vine/flower LOD thinning + optional Imposter) into one Unity/Unreal/Blender Binary FBX or GLB, plus arbitrary mesh decimation for 1:1 cached Tree It samples.
 - **Octahedral 8×8 Hemisphere Impostor Baker**, **1-Draw-Call PBR Atlas Packer**, **Non-Overlapping Lightmap UV2**, **VRChat Budget Meter** (`Quest World`, `PC VRChat`, `Game Standard`, `Hero Cinematic`), and 5 Engine Wind Profiles (`Default`, `Unity Nature`, `Unreal PivotPainter`, `VRChat Poiyomi`, `Godot Spatial`).
 
-### 3. OpenGL 3.3 Linear PBR + Apple Liquid Glass Studio (`nyades-tree-gui`)
+### 3. OpenGL 3.3 Linear PBR + Apple Liquid Glass Studio (`botanica-studio`)
 - **Real-Time Linear PBR Viewport**: True sRGB-to-Linear-to-ACES-to-sRGB shading, unflipped spherical crown normals on double-sided foliage, warm emerald/petal omnidirectional subsurface bounce (zero muddy shadow sides), screen-space normal mapping, **1536×1536 9-tap PCF Directional Shadow Map**, soft ground shadow catcher, async background texture decoding, **1.75m Human Scale Silhouette**, **3×3 Instanced Forest Grove**, draggable **A/B Split-Screen Comparison Curtain**, and built-in GPU `--screenshot <path.png>` capture.
 - **Apple Liquid Glass Compositor**: Continuous squircles (`n=2.83`) & floating capsules (`n=2.18`), 5-level 13-tap Jorge Jimenez Gaussian mipmap pyramid, quarter-circle bevel refraction, 5-step Cauchy RGB prism dispersion, live-framebuffer modal refraction, 6 presets + HSV custom palette + Accent Hue Shift + `Clear`/`Frost`/`Prism`/`Subtle` profiles + `Reduce transparency`/`Reduce motion`.
 - **Creative Studio Tools**: Dedicated **Vine Inspector Tab** (with `Arch Height` control), 14-style **3D Flower Corolla Picker**, 13-primitive **Botanical Mesh Picker**, 5-node Hierarchy Mini-Map (`Tr → Br → Lf → Vn → Ms`), clean 2-column sidebar generator palette, category-filtered **56-Species & 10-Biome Gallery** (`All`, `Trees`, `Bushes`, `Grasses`, `Flowers`, `Plants`, `Vines`, `Veggies`), Direct 3D sculpting (`Orbit`, `Pick`, `Draw`, `Prune`, `Bend`), **Breed 3×3 Gallery**, visual **PBR Swatch Grids**, real 3D cached thumbnails, native OS `rfd` dialogs, and Drag & Drop.
 - **Live Ecosystem Bridges**: Built-in **Live MCP ↔ GUI Hot-Sync** (`127.0.0.1:47821`) + 1-click **Send to Blender** (`:9876`) & **Send to Unity** (`:8080`).
 
-### 4. 40-Tool Native Stdio MCP Server (`nyades-tree mcp`) & 256 KB WebAssembly Studio (`web/`)
+### 4. 40-Tool Native Stdio MCP Server (`botanica mcp`) & 256 KB WebAssembly Studio (`web/`)
 - Zero GUI spawn, `<1 ms` parameter mutation + rebuild (**842 µs** server avg / **912 µs** full stdio RTT across 100 rapid edits; 46/46 automated MCP checks passed), live-syncing automatically to any open Studio window.
 - Pure-Rust **256 KB `wasm32-unknown-unknown`** WebGL2 Studio in `web/index.html` with 52 live species (including vegetables, grasses, herbs, houseplants, flowers, bushes, vines & trees) and instant in-browser `.glb` downloads.
 
@@ -69,8 +69,8 @@ Clean-room native Rust 3D procedural **trees, bushes, grasses, culinary herbs, f
 ## Workspace Layout
 
 - `crates/tree-core` — Procedural 3D botany engine (56 species, 13 3D flower corollas, 8 botanical 3D primitives, 4-mode vines), 47 512×512 `proc_tex` PBR synths, SAH BVH AO, silhouette-preserving LOD & decimator, Octahedral Impostor baker, UV2 & 1-DC Atlas packer, Binary FBX 7.4 / Embedded GLB / OBJ exporters, inverse silhouette fitter, live sync & bridges.
-- `crates/tree-cli` (`nyades-tree`) — Full CLI, 40-tool JSON-RPC 2.0 stdio MCP server (`nyades-tree mcp`), and 1,000-case verifier (`nyades-tree bench --cases 1000`).
-- `crates/tree-gui` (`nyades-tree-gui`) — Native OpenGL 3.3 Linear PBR + Apple Liquid Glass 3D Studio with `--screenshot` GPU capture.
+- `crates/tree-cli` (`botanica`) — Full CLI, 40-tool JSON-RPC 2.0 stdio MCP server (`botanica mcp`), and 1,000-case verifier (`botanica bench --cases 1000`).
+- `crates/tree-gui` (`botanica-studio`) — Native OpenGL 3.3 Linear PBR + Apple Liquid Glass 3D Studio with `--screenshot` GPU capture.
 - `crates/tree-wasm` & `web/` — 256 KB zero-glue WebAssembly engine + interactive WebGL2 browser studio (`web/index.html`).
 - `scripts/` — `sync_treeit_samples.py` (clean-room 1-to-1 Tree It sample cache baker) and `test_mcp_stdio.py` (46-check stdio MCP test suite).
 - `.github/workflows/ci.yml` — Cross-platform CI (`Windows`, `Ubuntu`, `macOS`), 1,000-case benchmark gate, Release bundle artifacts, and WASM build.
@@ -87,21 +87,21 @@ cargo build --release --workspace
 cargo test --release --workspace
 
 # Run 1,000-case randomized stress, determinism, height-law, export, and <1ms latency benchmark
-.\target\release\nyades-tree.exe bench --cases 1000
+.\target\release\botanica.exe bench --cases 1000
 
 # Export cohesive Kitchen Garden or Wild Grassland GLB biome packs
-.\target\release\nyades-tree.exe biome kitchen_garden exports\kitchen_garden --format glb
-.\target\release\nyades-tree.exe biome wild_grassland exports\wild_grassland --format glb
+.\target\release\botanica.exe biome kitchen_garden exports\kitchen_garden --format glb
+.\target\release\botanica.exe biome wild_grassland exports\wild_grassland --format glb
 
 # Export a Unity/Blender-ready Single-File LOD0..LOD3 + Imposter Binary FBX 7.4
-.\target\release\nyades-tree.exe --preset wisteria_tree lod-group exports\wisteria_lodgroup.fbx --imposter
+.\target\release\botanica.exe --preset wisteria_tree lod-group exports\wisteria_lodgroup.fbx --imposter
 
 # Launch the native Liquid Glass 3D Studio GUI on any of the 56 species (or capture a GPU PNG directly)
-.\target\release\nyades-tree-gui.exe wisteria_tree --tab vine --theme dark
-.\target\release\nyades-tree-gui.exe tomato_plant --tab mesh --theme dark
-.\target\release\nyades-tree-gui.exe pumpkin_vine --tab mesh --theme dark
-.\target\release\nyades-tree-gui.exe hanging_ivy --tab vine --theme dark
-.\target\release\nyades-tree-gui.exe wheat_field --screenshot exports\wheat_field.png
+.\target\release\botanica-studio.exe wisteria_tree --tab vine --theme dark
+.\target\release\botanica-studio.exe tomato_plant --tab mesh --theme dark
+.\target\release\botanica-studio.exe pumpkin_vine --tab mesh --theme dark
+.\target\release\botanica-studio.exe hanging_ivy --tab vine --theme dark
+.\target\release\botanica-studio.exe wheat_field --screenshot exports\wheat_field.png
 
 # Build the 256 KB WebAssembly Studio module
 cargo build --manifest-path crates\tree-wasm\Cargo.toml --target wasm32-unknown-unknown --release
@@ -114,8 +114,8 @@ cargo build --manifest-path crates\tree-wasm\Cargo.toml --target wasm32-unknown-
 ```json
 {
   "mcpServers": {
-    "nyadesTree": {
-      "command": "C:\\path\\to\\nyades-tree\\target\\release\\nyades-tree.exe",
+    "botanicaStudio": {
+      "command": "C:\\path\\to\\botanica-studio\\target\\release\\botanica.exe",
       "args": ["mcp"]
     }
   }

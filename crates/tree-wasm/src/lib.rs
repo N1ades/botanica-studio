@@ -1,4 +1,4 @@
-//! Zero-glue WebAssembly (`wasm32-unknown-unknown`) bridge for Nyades Tree Web Studio.
+//! Zero-glue WebAssembly (`wasm32-unknown-unknown`) bridge for Botanica Studio Web.
 //! Exports pure C-ABI functions directly consumable by `WebAssembly.instantiateStreaming()` in `web/index.html`.
 
 use std::cell::RefCell;
@@ -238,10 +238,10 @@ fn build_glb_in_memory(mesh: &TreeMesh) -> Vec<u8> {
     }
     while bin.len() % 4 != 0 { bin.push(0); }
     let gltf = serde_json::json!({
-        "asset": { "version": "2.0", "generator": "nyades-tree-wasm" },
+        "asset": { "version": "2.0", "generator": "botanica-studio-wasm" },
         "scene": 0, "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "mesh": 0, "name": "NyadesTree" }],
-        "meshes": [{ "name": "NyadesTree", "primitives": prims }],
+        "nodes": [{ "mesh": 0, "name": "BotanicaStudio" }],
+        "meshes": [{ "name": "BotanicaStudio", "primitives": prims }],
         "materials": mats, "buffers": [{ "byteLength": bin.len() }],
         "bufferViews": bvs, "accessors": accs
     });

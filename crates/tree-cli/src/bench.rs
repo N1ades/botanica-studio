@@ -123,7 +123,7 @@ pub fn run_benchmark(cases: usize, cache_dir: &Path) -> BenchmarkReport {
     let mut lod_checked = 0usize;
     let mut imposter_checked = 0usize;
 
-    let tmp_export_dir = std::env::temp_dir().join("nyades_tree_bench_exports");
+    let tmp_export_dir = std::env::temp_dir().join("botanica_studio_bench_exports");
     let _ = std::fs::create_dir_all(&tmp_export_dir);
 
     for i in 0..cases {

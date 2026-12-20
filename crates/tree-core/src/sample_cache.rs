@@ -8,9 +8,9 @@ use crate::mesh::{BoundingBox, PartKind, PolygonStats, SubMesh, TreeMesh, Vertex
 const MAGIC: &[u8; 8] = b"NTMESH01";
 
 /// Default cache directory where 1-to-1 exported Tree It samples live.
-/// Checks `NYADES_TREE_SAMPLE_CACHE`, then `<exe_dir>/sample_cache`, `<exe_dir>/../../sample_cache`, and `./sample_cache`.
+/// Checks `BOTANICA_SAMPLE_CACHE` (or legacy `NYADES_TREE_SAMPLE_CACHE`), then `<exe_dir>/sample_cache`, `<exe_dir>/../../sample_cache`, and `./sample_cache`.
 pub fn default_sample_cache_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("NYADES_TREE_SAMPLE_CACHE") {
+    if let Ok(d) = std::env::var("BOTANICA_SAMPLE_CACHE").or_else(|_| std::env::var("NYADES_TREE_SAMPLE_CACHE")) {
         return PathBuf::from(d);
     }
     if let Ok(exe) = std::env::current_exe() {

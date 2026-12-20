@@ -1,4 +1,4 @@
-//! Native Rust sub-millisecond JSON-RPC 2.0 stdio MCP server for `nyades-tree`.
+//! Native Rust sub-millisecond JSON-RPC 2.0 stdio MCP server for Botanica Studio (`botanica mcp`).
 //! Zero GUI launch, zero IPC overhead, 31 tools covering every Tree It function + 1-to-1 sample cache.
 
 use std::io::{self, BufRead, Write};
@@ -71,7 +71,7 @@ pub fn run_mcp_stdio() -> io::Result<()> {
                         "tools": { "listChanged": false }
                     },
                     "serverInfo": {
-                        "name": "nyades-tree-native",
+                        "name": "botanica-studio",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }
@@ -645,13 +645,13 @@ fn dispatch_tool(
                     Ok((json!({ "target": "studio", "port": port, "pushed": session.project.name }), None))
                 }
                 "blender" => {
-                    let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.glb");
+                    let tmp = std::env::temp_dir().join("botanica_studio_live_bridge.glb");
                     session.export_to(&tmp, Some("glb"))?;
                     let msg = tree_core::live_sync::push_glb_to_blender(&tmp, &session.project.name)?;
                     Ok((json!({ "target": "blender", "file": tmp.to_string_lossy(), "response": msg }), None))
                 }
                 "unity" => {
-                    let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.fbx");
+                    let tmp = std::env::temp_dir().join("botanica_studio_live_bridge.fbx");
                     session.export_to(&tmp, Some("fbx"))?;
                     let msg = tree_core::live_sync::ping_unity_mcp_import(&tmp)?;
                     Ok((json!({ "target": "unity", "file": tmp.to_string_lossy(), "response": msg }), None))
@@ -865,7 +865,7 @@ fn tool_schemas() -> Vec<Value> {
             "format": { "type": "string", "enum": ["glb", "fbx", "obj"] },
             "pack_atlas": { "type": "boolean" }
         }), &["output_dir"]),
-        tool_def("tree_push_live", "Push the active tree live to an open Nyades Tree Studio GUI window (:47821), Blender MCP (:9876), or Unity MCP (:8080).", json!({
+        tool_def("tree_push_live", "Push the active plant/tree live to an open Botanica Studio GUI window (:47821), Blender MCP (:9876), or Unity MCP (:8080).", json!({
             "target": { "type": "string", "enum": ["studio", "blender", "unity"] }
         }), &[]),
     ]

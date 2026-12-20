@@ -1,4 +1,4 @@
-//! `nyades-tree-gui` v0.5: Native Rust 3D Tree Studio in the Quota Watch / Apple Liquid Glass 2026 design system.
+//! `botanica-studio`: Native Rust 3D Botanica Studio in the Apple Liquid Glass design system.
 //! Features:
 //!   - Real-time OpenGL 3.3 PBR + Normal Mapping + Leaf SSS + 1536px PCF Shadow Map + Ground Shadow Catcher
 //!   - Apple Liquid Glass optical compositor (5-level Jorge Jimenez Gaussian pyramid + Cauchy RGB prism dispersion)
@@ -174,7 +174,7 @@ fn parse_launch_args() -> LaunchArgs {
     out
 }
 
-struct NyadesTreeLiquidApp {
+struct BotanicaStudioApp {
     session: TreeSession,
     mesh_arc: Arc<TreeMesh>,
     mesh_revision: u64,
@@ -227,7 +227,7 @@ struct NyadesTreeLiquidApp {
     screenshot_done: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl NyadesTreeLiquidApp {
+impl BotanicaStudioApp {
     fn new(cc: &eframe::CreationContext<'_>, launch: LaunchArgs) -> Self {
         install_liquid_glass_fonts(&cc.egui_ctx);
 
@@ -376,7 +376,7 @@ impl NyadesTreeLiquidApp {
     }
 
     fn default_export_dir() -> PathBuf {
-        if let Ok(d) = std::env::var("NYADES_TREE_EXPORT_DIR") {
+        if let Ok(d) = std::env::var("BOTANICA_STUDIO_EXPORT_DIR").or_else(|_| std::env::var("NYADES_TREE_EXPORT_DIR")) {
             return PathBuf::from(d);
         }
         if let Ok(exe) = std::env::current_exe() {
@@ -423,7 +423,7 @@ impl NyadesTreeLiquidApp {
 
     fn open_file_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter("Nyades / Tree It", &["json", "tre", "obj"])
+            .add_filter("Botanica Studio / Tree It", &["json", "tre", "obj"])
             .pick_file()
         {
             self.handle_dropped_or_picked_file(p);
@@ -434,7 +434,7 @@ impl NyadesTreeLiquidApp {
         let safe = self.session.project.name.replace([' ', '/', '\\', ':', '(', ')'], "_");
         if let Some(p) = rfd::FileDialog::new()
             .set_file_name(format!("{safe}.ntree.json"))
-            .add_filter("Nyades Tree Project", &["json"])
+            .add_filter("Botanica Studio Project", &["json"])
             .save_file()
         {
             match save_project_json(&self.session.project, &p) {
@@ -599,13 +599,13 @@ impl NyadesTreeLiquidApp {
                 ui.set_min_size(inner.size());
                 ui.set_max_size(inner.size());
 
-                // Brand row (Quota Watch rounded icon + app title)
+                // Brand row (rounded icon + app title)
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
                     ui.painter().rect_filled(ir, CornerRadius::same(8), t.accent);
-                    ui.painter().text(ir.center(), Align2::CENTER_CENTER, "N", semibold_font(14.5), t.on_accent);
+                    ui.painter().text(ir.center(), Align2::CENTER_CENTER, "B", semibold_font(14.5), t.on_accent);
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Nyades Tree").font(semibold_font(15.5)).color(t.fg));
+                    ui.label(egui::RichText::new("Botanica Studio").font(semibold_font(15.0)).color(t.fg));
                 });
 
                 ui.add_space(10.0);
@@ -617,7 +617,7 @@ impl NyadesTreeLiquidApp {
                     .filter(|v| v.get("exact_1to1_cached").and_then(|b| b.as_bool()).unwrap_or(false))
                     .count();
 
-                if glass_sidebar_item(ui, glass, SidebarIcon::Studio, "Tree Studio", self.route == StudioRoute::Viewport, None, t).clicked() {
+                if glass_sidebar_item(ui, glass, SidebarIcon::Studio, "3D Viewport", self.route == StudioRoute::Viewport, None, t).clicked() {
                     self.route = StudioRoute::Viewport;
                 }
                 if glass_sidebar_item(ui, glass, SidebarIcon::Breed, "Breed 3×3", self.route == StudioRoute::Breed, None, t).clicked() {
@@ -773,7 +773,7 @@ impl NyadesTreeLiquidApp {
 
                 ui.horizontal_centered(|ui| {
                     let title = match self.route {
-                        StudioRoute::Viewport => "Tree Studio",
+                        StudioRoute::Viewport => "Botanica Studio",
                         StudioRoute::Breed => "Breed Mutations",
                         StudioRoute::Samples => "Samples Library",
                         StudioRoute::Presets => "Species & Biomes",
@@ -2464,7 +2464,7 @@ impl NyadesTreeLiquidApp {
                         ui.horizontal(|ui| {
                             let w4 = (inner.width() - 18.0) / 4.0;
                             if glass_pill_button(ui, None, "→ Blender", false, t, w4, 30.0).clicked() {
-                                let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.glb");
+                                let tmp = std::env::temp_dir().join("botanica_studio_live_bridge.glb");
                                 if self.session.export_to(&tmp, Some("glb")).is_ok() {
                                     match tree_core::live_sync::push_glb_to_blender(&tmp, &self.session.project.name) {
                                         Ok(_) => self.status_notice = "Sent GLB directly to Blender :9876".into(),
@@ -2474,7 +2474,7 @@ impl NyadesTreeLiquidApp {
                                 self.active_modal = ActiveModal::None;
                             }
                             if glass_pill_button(ui, None, "→ Unity", false, t, w4, 30.0).clicked() {
-                                let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.fbx");
+                                let tmp = std::env::temp_dir().join("botanica_studio_live_bridge.fbx");
                                 if self.session.export_to(&tmp, Some("fbx")).is_ok() {
                                     match tree_core::live_sync::ping_unity_mcp_import(&tmp) {
                                         Ok(m) => self.status_notice = m,
@@ -2506,7 +2506,7 @@ impl NyadesTreeLiquidApp {
     }
 }
 
-impl eframe::App for NyadesTreeLiquidApp {
+impl eframe::App for BotanicaStudioApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.dwm_dirty {
             apply_win32_dwm_chrome(frame, self.theme);
@@ -2716,7 +2716,7 @@ fn main() -> eframe::Result<()> {
     let launch = parse_launch_args();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Nyades Tree Studio")
+            .with_title("Botanica Studio")
             .with_inner_size([1380.0, 860.0])
             .with_min_inner_size([1080.0, 680.0])
             .with_decorations(false),
@@ -2726,8 +2726,8 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Nyades Tree Studio",
+        "Botanica Studio",
         options,
-        Box::new(move |cc| Ok(Box::new(NyadesTreeLiquidApp::new(cc, launch)))),
+        Box::new(move |cc| Ok(Box::new(BotanicaStudioApp::new(cc, launch)))),
     )
 }

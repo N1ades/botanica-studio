@@ -1,4 +1,4 @@
-"""End-to-end stdio JSON-RPC 2.0 test & latency verifier for native Rust `nyades-tree.exe mcp`."""
+"""End-to-end stdio JSON-RPC 2.0 test & latency verifier for Botanica Studio (`botanica.exe mcp`)."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI_EXE = ROOT / "target" / "release" / "nyades-tree.exe"
+CLI_EXE = ROOT / "target" / "release" / "botanica.exe"
 TMP_DIR = ROOT / "exports" / "mcp_test"
 
 
@@ -60,7 +60,7 @@ def main() -> int:
     timings: list[dict] = []
     try:
         init_res, rtt = cli.call("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "verifier", "version": "1.0"}})
-        assert init_res["result"]["serverInfo"]["name"] == "nyades-tree-native"
+        assert init_res["result"]["serverInfo"]["name"] == "botanica-studio"
         timings.append({"op": "initialize", "rtt_us": round(rtt, 1)})
 
         tools_res, rtt = cli.call("tools/list")

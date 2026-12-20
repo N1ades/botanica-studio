@@ -1,4 +1,4 @@
-//! Zero-latency Live Hot-Sync bridge between `nyades-tree mcp` and open `nyades-tree-gui`,
+//! Zero-latency Live Hot-Sync bridge between `botanica mcp` and open `botanica-studio`,
 //! plus 1-click direct push bridges to Blender (:9876) and Unity MCP (:8080).
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,10 +19,10 @@ pub const DEFAULT_LIVE_PORT: u16 = 47821;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn port_marker_path() -> PathBuf {
-    std::env::temp_dir().join("nyades_tree_studio_live.port")
+    std::env::temp_dir().join("botanica_studio_live.port")
 }
 
-/// Started by `nyades-tree-gui` to receive live `TreeProject` JSON frames from `nyades-tree mcp` at 60 FPS.
+/// Started by `botanica-studio` to receive live `TreeProject` JSON frames from `botanica mcp` at 60 FPS.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct LiveSyncServer {
     pub port: u16,
@@ -81,7 +81,7 @@ impl Drop for LiveSyncServer {
     }
 }
 
-/// Non-blocking fire-and-forget live push from MCP/CLI to any open `nyades-tree-gui`.
+/// Non-blocking fire-and-forget live push from MCP/CLI to any open `botanica-studio`.
 /// Checks marker file first so it adds <5 us overhead when GUI is closed (avoids Windows TCP timeout!).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn push_project_live_async(project: &TreeProject) -> bool {
@@ -116,7 +116,7 @@ pub fn push_project_live_sync(project: &TreeProject) -> Result<u16, String> {
     let payload = serde_json::to_vec(project).map_err(|e| e.to_string())?;
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400))
-        .map_err(|e| format!("No open Nyades Tree Studio listening on 127.0.0.1:{port} ({e})"))?;
+        .map_err(|e| format!("No open Botanica Studio listening on 127.0.0.1:{port} ({e})"))?;
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     stream.write_all(&payload).map_err(|e| format!("Write failed: {e}"))?;
     let _ = stream.flush();
@@ -133,7 +133,7 @@ pub fn push_glb_to_blender(glb_path: &Path, object_name: &str) -> Result<String,
     let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
     let p_str = glb_path.to_string_lossy().replace('\\', "\\\\");
     let code = format!(
-        "import bpy\nbpy.ops.import_scene.gltf(filepath=r'{p_str}')\nprint('Imported Nyades Tree: {object_name}')"
+        "import bpy\nbpy.ops.import_scene.gltf(filepath=r'{p_str}')\nprint('Imported Botanica Studio: {object_name}')"
     );
     let cmd = serde_json::json!({
         "type": "execute_code",
@@ -163,7 +163,7 @@ pub fn ping_unity_mcp_import(asset_path: &Path) -> Result<String, String> {
             "name": "import_model_file",
             "arguments": {
                 "file_path": asset_path.to_string_lossy(),
-                "asset_folder": "Assets/Nyades/Trees"
+                "asset_folder": "Assets/BotanicaStudio"
             }
         }
     })

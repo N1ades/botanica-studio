@@ -102,7 +102,7 @@ fn test_undo_redo_and_curves_and_params() {
 
 #[test]
 fn test_ao_lod_imposter_exports_and_rtt_and_binary_cache() {
-    let tmp = std::env::temp_dir().join("nyades_tree_unit_tests");
+    let tmp = std::env::temp_dir().join("botanica_studio_unit_tests");
     let _ = std::fs::create_dir_all(&tmp);
 
     let mut sess = TreeSession::new();
@@ -168,7 +168,7 @@ fn test_ao_lod_imposter_exports_and_rtt_and_binary_cache() {
 
 #[test]
 fn test_v05_procedural_pbr_textures_and_embedded_glb_binary_fbx() {
-    let tmp = std::env::temp_dir().join("nyades_tree_v05_export_tests");
+    let tmp = std::env::temp_dir().join("botanica_studio_v05_export_tests");
     let _ = std::fs::create_dir_all(&tmp);
 
     // Every built-in procedural bark & leaf URI produces valid Diffuse/Normal/Roughness/Translucency maps
@@ -216,7 +216,7 @@ fn test_v05_procedural_pbr_textures_and_embedded_glb_binary_fbx() {
 
 #[test]
 fn test_v05_bvh_ao_atlas_uv2_octahedral_space_col_and_inverse_fit() {
-    let tmp = std::env::temp_dir().join("nyades_tree_v05_botany_tests");
+    let tmp = std::env::temp_dir().join("botanica_studio_v05_botany_tests");
     let _ = std::fs::create_dir_all(&tmp);
 
     // 1. Space Colonization + Obstacles + Macro Age/Season/Snow
@@ -398,7 +398,7 @@ fn test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes() {
 
     // 6. Verify all 10 Biomes including kitchen_garden & wild_grassland
     assert_eq!(presets::BIOME_NAMES.len(), 10);
-    let tmp = std::env::temp_dir().join("nyades_tree_v07_test");
+    let tmp = std::env::temp_dir().join("botanica_studio_v07_test");
     let _ = std::fs::remove_dir_all(&tmp);
     let b1 = TreeSession::generate_biome_pack("kitchen_garden", &tmp.join("kitchen"), "glb", false).unwrap();
     let b2 = TreeSession::generate_biome_pack("wild_grassland", &tmp.join("grassland"), "glb", false).unwrap();

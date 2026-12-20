@@ -1,4 +1,4 @@
-//! `nyades-tree`: Sub-millisecond native Rust CLI + MCP server for procedural 3D trees and exact 1-to-1 Tree It sample display.
+//! `botanica`: Sub-millisecond native Rust CLI + MCP server for Botanica Studio procedural 3D plants, trees, flowers, vines & crops.
 
 mod bench;
 mod mcp;
@@ -20,7 +20,7 @@ use tree_core::tre_samples;
 use tree_core::TreeSession;
 
 #[derive(Parser)]
-#[command(name = "nyades-tree", version, about = "Sub-1ms native 3D tree generator, Tree It 1-to-1 sample engine, CLI, and MCP server")]
+#[command(name = "botanica", version, about = "Botanica Studio — sub-1ms native 3D procedural botany generator, Tree It 1-to-1 sample engine, CLI, and MCP server")]
 struct Cli {
     /// Load an existing .ntree.json project or .tre sample before running the command
     #[arg(long, global = true)]
@@ -47,7 +47,7 @@ enum Commands {
     /// Start the native sub-millisecond JSON-RPC 2.0 MCP server on stdio
     Mcp,
 
-    /// Launch the native Nyades 3D Studio GUI (`nyades-tree-gui`)
+    /// Launch the native Botanica Studio 3D GUI (`botanica-studio`)
     Gui {
         /// Optional .tre sample, preset, or .ntree.json path to open immediately
         target: Option<String>,
@@ -345,8 +345,9 @@ fn main() {
     }
 
     if let Commands::Gui { target } = &cli.command {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nyades-tree.exe"));
-        let gui_exe = exe.with_file_name("nyades-tree-gui.exe");
+        let gui_name = if cfg!(windows) { "botanica-studio.exe" } else { "botanica-studio" };
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(if cfg!(windows) { "botanica.exe" } else { "botanica" }));
+        let gui_exe = exe.with_file_name(gui_name);
         let mut cmd = Command::new(&gui_exe);
         if let Some(t) = target.as_ref().or(cli.sample.as_ref()).or(cli.project.as_ref()) {
             cmd.arg(t);
@@ -619,13 +620,13 @@ fn main() {
                             json!({ "target": "studio", "port": port, "name": session.project.name })
                         }
                         "blender" => {
-                            let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.glb");
+                            let tmp = std::env::temp_dir().join("botanica_studio_live_bridge.glb");
                             session.export_to(&tmp, Some("glb"))?;
                             let msg = tree_core::live_sync::push_glb_to_blender(&tmp, &session.project.name)?;
                             json!({ "target": "blender", "file": tmp.to_string_lossy(), "response": msg })
                         }
                         "unity" => {
-                            let tmp = std::env::temp_dir().join("nyades_tree_live_bridge.fbx");
+                            let tmp = std::env::temp_dir().join("botanica_studio_live_bridge.fbx");
                             session.export_to(&tmp, Some("fbx"))?;
                             let msg = tree_core::live_sync::ping_unity_mcp_import(&tmp)?;
                             json!({ "target": "unity", "file": tmp.to_string_lossy(), "response": msg })

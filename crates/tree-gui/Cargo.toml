@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "nyades-tree-gui"
+name = "botanica-studio"
 path = "src/main.rs"
 
 [dependencies]
