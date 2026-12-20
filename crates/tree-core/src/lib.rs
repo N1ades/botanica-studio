@@ -478,6 +478,87 @@ impl TreeSession {
                 }
                 (TabKind::Branch, b_idx, b_name)
             }
+            GeneratorAddKind::Grass => {
+                let l_idx = self.project.leaves.len();
+                let lf = LeafGenerator {
+                    name: format!("{}) Meadow Grass", l_idx + 1),
+                    count: 68,
+                    length: 28.0,
+                    width: 24.0,
+                    bend: 28.0,
+                    attachment: AttachmentTarget::Trunk,
+                    attachment_layer: 0,
+                    position_min: 0.0,
+                    position_max: 5.0,
+                    pitch: 58.0,
+                    pitch_variance: 22.0,
+                    color_set_name: String::new(),
+                    color_tint: [0.34, 0.56, 0.22],
+                    texture: presets::proc_tex_set("proc://leaf/meadow_grass"),
+                    ..LeafGenerator::default()
+                };
+                let name = lf.name.clone();
+                self.project.leaves.push(lf);
+                self.project.selected_leaf = l_idx;
+                (TabKind::Leaf, l_idx, name)
+            }
+            GeneratorAddKind::Herb => {
+                let b_idx = self.project.branches.len();
+                let br = BranchGenerator {
+                    name: format!("{}) Herb Stems", b_idx + 1),
+                    count: 14,
+                    sides: 5,
+                    segments: 6,
+                    length: 16.0,
+                    radius: 18.0,
+                    attachment: AttachmentTarget::Trunk,
+                    position_min: 0.0,
+                    position_max: 5.0,
+                    pitch: 42.0,
+                    seek_sun: 32.0,
+                    bark_color: [0.24, 0.44, 0.16],
+                    texture: presets::proc_tex_set("proc://bark/vine_green"),
+                    ..BranchGenerator::default()
+                };
+                self.project.branches.push(br);
+                let l_idx = self.project.leaves.len();
+                let lf = LeafGenerator {
+                    name: format!("{}) Sweet Basil Foliage", l_idx + 1),
+                    count: 72,
+                    length: 18.0,
+                    width: 16.0,
+                    attachment: AttachmentTarget::Branch,
+                    attachment_layer: b_idx,
+                    position_min: 18.0,
+                    position_max: 100.0,
+                    color_set_name: String::new(),
+                    color_tint: [0.24, 0.56, 0.18],
+                    texture: presets::proc_tex_set("proc://leaf/basil_cupped"),
+                    ..LeafGenerator::default()
+                };
+                let name = lf.name.clone();
+                self.project.leaves.push(lf);
+                self.project.selected_leaf = l_idx;
+                (TabKind::Leaf, l_idx, name)
+            }
+            GeneratorAddKind::Vegetable => {
+                let m_idx = self.project.meshes.len();
+                let mg = MeshGenerator {
+                    name: format!("{}) Ripening Tomatoes", m_idx + 1),
+                    count: 18,
+                    primitive: PrimitiveType::Tomato,
+                    scale: 22.0,
+                    attachment: AttachmentTarget::Branch,
+                    position_min: 30.0,
+                    position_max: 92.0,
+                    tint_color: [0.92, 0.18, 0.12],
+                    ..MeshGenerator::default()
+                };
+                let name = mg.name.clone();
+                self.project.meshes.push(mg);
+                self.project.selected_mesh = m_idx;
+                (TabKind::Mesh, m_idx, name)
+            }
             GeneratorAddKind::Mesh => {
                 let idx = self.project.meshes.len();
                 let mut g = MeshGenerator::default();

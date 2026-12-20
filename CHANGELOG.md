@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.7.0] - 2026-12-20
+
+**Baseline:** Release `v0.6.0` (commit `2be3755`, 2026-12-20) → `v0.7.0` release.
+
+### Customer Highlights (BOOTH Summary)
+
+```text
+0.7.0 (Dec 20, 2026)
+
+Improvements:
+• Added 18 new realistic botanical presets across grasses, culinary herbs, flowers, houseplants, and garden vegetables (56 built-in species total).
+• Added 8 sculpted 3D vegetable and succulent shapes: ribbed Pumpkin, lobed Tomato with green calyx, husked Corn Ear, Bell Pepper, seeded Strawberry, layered Cabbage Head, golden-angle Aloe Vera rosette, and Carrot Taproot.
+• Added 4 new sculpted 3D flower styles (Poppy, Moth Orchid, stacked-whorl Lavender Spike, and ruffled Peony) alongside rounded velvety petal textures across all 13 3D flower types.
+• Upgraded all built-in procedural PBR textures to 512x512 with 23 new species sets (47 sets total), including five-lobed English ivy, fenestrated Monstera, sweet basil, tiger-banded snake plant, bearded wheat, pampas plumes, and corn tassels.
+• Added two new multi-species Biome Packs (Kitchen Garden and Wild Grassland, 10 biomes total) and expanded Species gallery filters for Grasses, Plants, and Veggies.
+• Added a timber pergola frame with climbing post vines for standalone Hanging Ivy curtains, arching bramble canes with Arch Height control, and one-click Grass, Herb, and Veggie generators in the Studio sidebar.
+• Added a built-in GPU --screenshot command flag to Nyades Tree Studio for instant high-resolution captures.
+
+Performance:
+• Cut average mesh build time by 34% across all 56 species (270.2 us average, 200.1 us median) while maintaining a 100% pass rate across 1,000 randomized stress tests.
+• Replaced high-poly hanging wisteria strands with lightweight 3-fin cascading chandeliers, reducing Wisteria Tree triangle count by roughly 10x.
+
+Fixes:
+• Fixed inverted 3D flower petal cupping and sharp origami tips so roses, lotuses, peonies, poppies, and orchids render with smooth inward-cupped rounded petals.
+• Fixed dark muddy shadow-side foliage shading and double-darkened bark by upgrading the Studio viewport to linear PBR shading with green translucent canopy bounce.
+• Fixed Sunflowers facing sideways with matte Fibonacci seed discs, decoupled floating water-lily pads from lotus stalks, separated mixed wildflower stems by species, and grounded standalone vine curtains and succulents cleanly.
+• Fixed Wisteria racemes tapering downward naturally and aligned creeping pumpkin and bramble leaves to face skyward instead of standing sideways.
+• Fixed sidebar generator button overflow and version label alignment in the Liquid Glass Studio UI.
+```
+
+---
+
+### Performance & Benchmarks
+
+| Metric | v0.6.0 | v0.7.0 | Test Context |
+|---|---|---|---|
+| Built-In Species / Biome Packs | 38 species / 8 biomes | 56 species / 10 biomes | Trees (23), Bushes (6), Grasses (6), Flowers (7), Plants (3), Vines (5), Veggies (6) |
+| Procedural PBR Texture Sets | 24 × 256px | 47 × 512px | 8 bark + 32 foliage/herb/crop + 7 floral sets w/ 8-pass edge bleed |
+| 3D Flower Corollas / Botanical Primitives | 9 / 0 | 13 / 8 | Rounded `petal_soft` PBR + 8 sculpted multi-part veggie/rosette meshes |
+| Randomized Stress Pass Rate | 1,000 / 1,000 (100%) | 1,000 / 1,000 (100%) | `nyades-tree bench --cases 1000` (`0.0019 mm` max height err) |
+| Procedural Mesh Build Avg / P50 | 408.7 µs / 192.6 µs | 270.2 µs / 200.1 µs | 34% faster average across all 56 species (`99.8% < 1 ms`) |
+| Parameter Set Latency Avg | 0.37 µs | 0.32 µs | 6,000 dynamic reflection mutations (`p95 = 0.8 µs`) |
+| Exact 1:1 Tree It Sample Load | 270.8 µs avg | 162.7 µs avg | 46 / 46 `.ntreemesh` samples verified |
+| MCP Stdio Suite | 46 / 46 checks (695 µs) | 46 / 46 checks (842 µs) | `scripts/test_mcp_stdio.py` across 40 tools |
+| WASM Web Studio Binary | 161 KB | 255.8 KB (`tree_wasm.wasm`) | All 56 species + 13 flowers + 8 botanical primitives + 47 512px synths |
+
+### Detailed Changes
+
+#### Blind Botanical Audit Remediation & Linear PBR Overhaul (`crates/tree-gui/src/glass_gl.rs`, `crates/tree-core/src/mesh.rs`, `crates/tree-core/src/proc_tex.rs`)
+- **Independent Multi-Pass Blind Audit**: Audited 27 species renders across three independent blind visual review passes (progressing from `2.6/10` in v0.6.0 → `4.55/10` → `5.43/10` + final P0 sweep, with `UI Sidebar Audit: PASS`).
+- **Linear PBR + Foliage SSS Shader (`glass_gl.rs`, `render.rs`)**: Switched `TREE_FS` to proper sRGB → Linear → ACES → sRGB encoding; stopped flipping `Ng` on `!gl_FrontFacing` for alpha-tested foliage cards so transferred spherical crown normals never invert; replaced `max(dot(N, V), 0)` with `abs(dot(N, V))` on double-sided foliage to eliminate warm rim-fog mud on shaded leaves; added emerald/petal omnidirectional translucent bounce fill; restrained dielectric specular glare so matte seed discs and bark never appear glossy.
+- **3D Corolla Geometry (`mesh.rs`)**: Corrected `p_up = p_along.cross(tang)` across all 13 `FlowerStyle` builders so petals cup inward and recurve outward; widened top tip quads (`w_prof = 0.94`) so `proc://flower/petal_soft` carves smooth rounded petal silhouettes; rebuilt deeply-cupped spiral `Rose`, flat matte Fibonacci + ochre pollen ring `Sunflower`, prominent golden Nelumbo seed torus `Lotus`, compact 16-floret `Hydrangea`, forward-cupped hooded 3D `Orchid`, velvety 8-whorl `LavenderSpike`, crumpled black-blotch `Poppy`, and multi-tier `Peony`.
+- **Vine Physics & Grounding (`mesh.rs`)**: Filtered `HangingCurtain` host branches to elevated canopy height (`y > 0.28..0.36 * canopy_max_y`) to prevent ground-root bloom spawns; swapped `(l_right, l_up)` → `(l_up, l_right)` in vine leaf framing so creeper/pumpkin/bramble leaves face skyward; flipped `wisteria_raceme` UV orientation so chandeliers hang wide at top and taper down to delicate bud tips; added automatic weathered timber pergola frame + 4 helical post-climbing vines for standalone `HangingCurtain`; added `arch_height_m` parabolic arching canes with ground-trailing tips on `GroundCreeper`; decoupled floating `lily_pad` positions radially from lotus stalks; added analytical botanical Vertex AO across trunks, collars, leaves, petals, and primitives; guarded all `.powf()` calls with `.max(0.0)` eliminating IEEE-754 `sin(PI)` pole NaNs.
+
+#### 18 New Grass, Herb, Flower, Houseplant & Vegetable Presets (`crates/tree-core/src/presets.rs`, `params.rs`, `lib.rs`, `proc_tex.rs`)
+- **512×512 Procedural PBR Synth (`proc_tex.rs`)**: Rewrote `synth_leaf_card` with fast bounding-box `LeafCanvas` stamping and 8-pass neighbor RGB dilation; upgraded resolution `256px → 512px` and expanded to 47 sets (adding `wood_pergola`, `petal_soft`, `lily_pad`, `sunflower_cordate`, `hydrangea_broad`, `meadow_grass`, `lavender_needles`, `wisteria_pinnate`, `tropical_canopy`, `monstera_fenestrated`, `wheat_ear`, `pampas_plume`, `tomato_pinnate`, `pumpkin_lobed`, `carrot_feathery`, `cabbage_veined`, `basil_cupped`, `rosemary_needles`, `corn_blade`, `corn_tassel`, `orchid_strap`, `strawberry_trifoliate`, `snake_leaf`, plus true 5-lobed palmate `ivy_heart`).
+- **8 Sculpted 3D Botanical Primitives (`params.rs`, `mesh.rs`)**: Added `PrimitiveType::{Pumpkin, Tomato, CornEar, BellPepper, Strawberry, CabbageHead, AloeRosette, CarrotRoot}` with baked multi-part vertex colors, soil-grounded / hanging-truss / stalk-axil placement, and VRChat-lean tessellation.
+- **18 New Presets + 2 Biome Packs (`presets.rs`)**: Added `meadow_grass`, `wheat_field`, `pampas_grass`, `cattail_reed`, `basil_herb`, `rosemary_herb`, `red_poppy`, `orchid`, `peony_bush`, `monstera`, `aloe_vera`, `snake_plant`, `tomato_plant`, `pumpkin_vine`, `corn_stalk`, `cabbage_patch`, `carrot_plant`, and `strawberry_patch` (38 → 56 presets) plus `kitchen_garden` and `wild_grassland` biomes (8 → 10 biomes), and overhauled all 13 audited v0.6 species (`oak`, `boxwood_hedge`, `rose_bush`, `hydrangea_bush`, `sunflower`, `wildflower_meadow`, `lotus_pond`, `lavender_clump`, `wisteria_tree`, `ivy_oak`, `jungle_liana`, `hanging_ivy`, `bramble_vine`).
+
+#### Studio UI, GPU Capture, MCP & Tests (`crates/tree-gui/src/main.rs`, `crates/tree-cli/src/mcp.rs`, `core_tests.rs`, `web/index.html`)
+- **Liquid Glass Studio (`main.rs`)**: Added `Poppy`, `Orchid`, `LavSpk`, `Peony` flower pills, `Arch Height` slider on `GroundCreeper` vines, 8 botanical primitive buttons in `Mesh` tab, `+Grass`/`+Herb`/`+Veggie` sidebar generators in a clamped 2-column grid (hidden on non-Viewport pages, zero overflow, zero `v0.7.0` overlap, zero side indicator bars), 8 category filter pills (`All/Trees/Bushes/Grasses/Flowers/Plants/Vines/Veggies`) + 10 biome buttons on `Presets (56)`, normalized `"Tree Studio"` / `"Species & Biomes"` title case, and built-in GPU `glReadPixels` `--screenshot <path.png>` capture.
+- **MCP, WASM & Tests (`mcp.rs`, `web/index.html`, `core_tests.rs`)**: Updated MCP schemas for 56 presets, 10 biomes, 21 generator kinds, and 13 primitives; updated `web/index.html` + rebuilt `web/tree_wasm.wasm`; added `test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes` (10/10 workspace tests passing).
+
 ## [0.6.0] - 2026-12-20
 
 **Baseline:** Release `v0.5.0` (commit `2699a84`, 2026-12-20) → `v0.6.0` release.

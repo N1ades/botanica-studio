@@ -61,6 +61,9 @@ pub enum GeneratorAddKind {
     Hedge,
     RoseBush,
     Wildflowers,
+    Grass,
+    Herb,
+    Vegetable,
     Mesh,
 }
 
@@ -84,9 +87,12 @@ impl GeneratorAddKind {
             "hedge" | "boxwood" => Ok(Self::Hedge),
             "rose_bush" | "roses" | "rose" => Ok(Self::RoseBush),
             "wildflowers" | "meadow" => Ok(Self::Wildflowers),
+            "grass" | "grasses" | "tuft" => Ok(Self::Grass),
+            "herb" | "herbs" | "basil" | "rosemary" => Ok(Self::Herb),
+            "vegetable" | "veggie" | "crop" | "tomato" | "pumpkin" => Ok(Self::Vegetable),
             "mesh" | "meshes" => Ok(Self::Mesh),
             _ => Err(format!(
-                "Unknown generator kind '{s}'. Valid: trunk, branch, twig, roots, knots, leaf, frond, flower, vine, ivy, liana, hanging_moss, wisteria, bush, hedge, rose_bush, wildflowers, mesh"
+                "Unknown generator kind '{s}'. Valid: trunk, branch, twig, roots, knots, leaf, frond, flower, vine, ivy, liana, hanging_moss, wisteria, bush, hedge, rose_bush, wildflowers, grass, herb, vegetable, mesh"
             )),
         }
     }
@@ -502,10 +508,22 @@ pub enum PrimitiveType {
     Cone,
     Box,
     CustomObj,
+    Pumpkin,
+    Tomato,
+    CornEar,
+    BellPepper,
+    Strawberry,
+    CabbageHead,
+    AloeRosette,
+    CarrotRoot,
 }
 
 impl PrimitiveType {
-    pub const ALL: &'static [&'static str] = &["Sphere", "Cylinder", "Cone", "Box", "Custom OBJ"];
+    pub const ALL: &'static [&'static str] = &[
+        "Sphere", "Cylinder", "Cone", "Box", "Custom OBJ",
+        "Pumpkin", "Tomato", "Corn Ear", "Bell Pepper", "Strawberry",
+        "Cabbage Head", "Aloe Rosette", "Carrot Root",
+    ];
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Sphere => "Sphere",
@@ -513,6 +531,14 @@ impl PrimitiveType {
             Self::Cone => "Cone",
             Self::Box => "Box",
             Self::CustomObj => "Custom OBJ",
+            Self::Pumpkin => "Pumpkin",
+            Self::Tomato => "Tomato",
+            Self::CornEar => "Corn Ear",
+            Self::BellPepper => "Bell Pepper",
+            Self::Strawberry => "Strawberry",
+            Self::CabbageHead => "Cabbage Head",
+            Self::AloeRosette => "Aloe Rosette",
+            Self::CarrotRoot => "Carrot Root",
         }
     }
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -522,6 +548,14 @@ impl PrimitiveType {
             "cone" | "2" => Ok(Self::Cone),
             "box" | "cube" | "3" => Ok(Self::Box),
             "custom" | "custom obj" | "custom_obj" | "4" => Ok(Self::CustomObj),
+            "pumpkin" | "squash" | "5" => Ok(Self::Pumpkin),
+            "tomato" | "6" => Ok(Self::Tomato),
+            "corn" | "corn_ear" | "corn ear" | "maize" | "7" => Ok(Self::CornEar),
+            "pepper" | "bell_pepper" | "bell pepper" | "8" => Ok(Self::BellPepper),
+            "strawberry" | "berry" | "9" => Ok(Self::Strawberry),
+            "cabbage" | "cabbage_head" | "cabbage head" | "10" => Ok(Self::CabbageHead),
+            "aloe" | "aloe_rosette" | "aloe rosette" | "11" => Ok(Self::AloeRosette),
+            "carrot" | "carrot_root" | "carrot root" | "12" => Ok(Self::CarrotRoot),
             _ => Err(format!("Invalid primitive type '{s}'")),
         }
     }
@@ -556,11 +590,16 @@ pub enum FlowerStyle {
     Tulip,
     Wisteria,
     Bell,
+    Poppy,
+    Orchid,
+    LavenderSpike,
+    Peony,
 }
 
 impl FlowerStyle {
     pub const ALL: &'static [&'static str] = &[
-        "Card", "Rose", "Lily", "Daisy", "Lotus", "Sunflower", "Hydrangea", "Tulip", "Wisteria", "Bell",
+        "Card", "Rose", "Lily", "Daisy", "Lotus", "Sunflower", "Hydrangea",
+        "Tulip", "Wisteria", "Bell", "Poppy", "Orchid", "Lavender Spike", "Peony",
     ];
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -574,6 +613,10 @@ impl FlowerStyle {
             Self::Tulip => "Tulip",
             Self::Wisteria => "Wisteria",
             Self::Bell => "Bell",
+            Self::Poppy => "Poppy",
+            Self::Orchid => "Orchid",
+            Self::LavenderSpike => "Lavender Spike",
+            Self::Peony => "Peony",
         }
     }
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -588,6 +631,10 @@ impl FlowerStyle {
             "tulip" | "7" => Ok(Self::Tulip),
             "wisteria" | "8" => Ok(Self::Wisteria),
             "bell" | "bluebell" | "wildflower" | "9" => Ok(Self::Bell),
+            "poppy" | "10" => Ok(Self::Poppy),
+            "orchid" | "11" => Ok(Self::Orchid),
+            "lavender" | "lavender_spike" | "lavender spike" | "12" => Ok(Self::LavenderSpike),
+            "peony" | "13" => Ok(Self::Peony),
             _ => Err(format!("Unknown flower_style '{s}'")),
         }
     }
@@ -648,6 +695,9 @@ pub struct VineGenerator {
     pub hug_offset_mm: f32,
     /// Sag depth factor (CatenaryBridge) or downward curl sway (HangingCurtain).
     pub sag: f32,
+    /// Vertical parabolic arch rise in meters for arching bramble/shrub canes in GroundCreeper mode.
+    #[serde(default)]
+    pub arch_height_m: f32,
     /// Organic stem wander/crinkliness.
     pub crinkliness: f32,
     /// Height range along host spine [0..100%].
@@ -690,6 +740,7 @@ impl VineGenerator {
             helix_turns: 2.6,
             hug_offset_mm: 12.0,
             sag: 0.25,
+            arch_height_m: 0.0,
             crinkliness: 14.0,
             start_pct: 2.0,
             end_pct: 88.0,
@@ -721,7 +772,8 @@ impl VineGenerator {
             radius_mm: 18.0,
             helix_turns: 0.5,
             hug_offset_mm: 8.0,
-            sag: 0.48,
+            sag: 0.68,
+            arch_height_m: 0.0,
             crinkliness: 10.0,
             start_pct: 32.0,
             end_pct: 88.0,
@@ -754,6 +806,7 @@ impl VineGenerator {
             helix_turns: 0.0,
             hug_offset_mm: 4.0,
             sag: 0.22,
+            arch_height_m: 0.0,
             crinkliness: 18.0,
             start_pct: 35.0,
             end_pct: 95.0,
@@ -786,19 +839,20 @@ impl VineGenerator {
             helix_turns: 0.0,
             hug_offset_mm: 4.0,
             sag: 0.14,
-            crinkliness: 8.0,
+            arch_height_m: 0.0,
+            crinkliness: 10.0,
             start_pct: 40.0,
             end_pct: 98.0,
-            leaves_per_vine: 5,
+            leaves_per_vine: 3,
             leaf_size_m: 0.24,
-            flowers_per_vine: 10,
-            flower_size_m: 0.28,
-            flower_style: FlowerStyle::Wisteria,
+            flowers_per_vine: 1,
+            flower_size_m: 0.34,
+            flower_style: FlowerStyle::Card,
             stem_color: [0.32, 0.28, 0.22],
             leaf_color: [0.28, 0.52, 0.22],
-            flower_color: [0.76, 0.62, 0.98],
+            flower_color: [0.80, 0.68, 0.99],
             stem_texture: crate::presets::proc_tex_set("proc://bark/vine_green"),
-            leaf_texture: crate::presets::proc_tex_set("proc://leaf/birch_leaves"),
+            leaf_texture: crate::presets::proc_tex_set("proc://leaf/wisteria_pinnate"),
             flower_texture: crate::presets::proc_tex_set("proc://flower/wisteria_raceme"),
             wind_strength: 68.0,
         }
@@ -818,20 +872,21 @@ impl VineGenerator {
             helix_turns: 0.0,
             hug_offset_mm: 10.0,
             sag: 0.18,
-            crinkliness: 22.0,
+            arch_height_m: 0.0,
+            crinkliness: 28.0,
             start_pct: 0.0,
             end_pct: 100.0,
-            leaves_per_vine: 26,
-            leaf_size_m: 0.22,
-            flowers_per_vine: 7,
-            flower_size_m: 0.14,
-            flower_style: FlowerStyle::Rose,
-            stem_color: [0.24, 0.36, 0.16],
+            leaves_per_vine: 24,
+            leaf_size_m: 0.24,
+            flowers_per_vine: 0,
+            flower_size_m: 0.12,
+            flower_style: FlowerStyle::Card,
+            stem_color: [0.26, 0.36, 0.16],
             leaf_color: [0.20, 0.44, 0.18],
-            flower_color: [0.94, 0.26, 0.38],
+            flower_color: [0.98, 0.92, 0.94],
             stem_texture: crate::presets::proc_tex_set("proc://bark/vine_green"),
             leaf_texture: crate::presets::proc_tex_set("proc://leaf/ivy_heart"),
-            flower_texture: crate::presets::proc_tex_set("proc://flower/rose_bloom"),
+            flower_texture: TextureSet::default(),
             wind_strength: 22.0,
         }
     }
@@ -2597,6 +2652,7 @@ impl TreeProject {
                     "helix_turns" | "turns" => v.helix_turns = val.as_f32()?.clamp(0.0, 12.0),
                     "hug_offset_mm" => v.hug_offset_mm = val.as_f32()?.clamp(0.0, 200.0),
                     "sag" | "gravity" => v.sag = val.as_f32()?.clamp(0.0, 2.0),
+                    "arch_height_m" | "arch_height" => v.arch_height_m = val.as_f32()?.clamp(0.0, 4.0),
                     "crinkliness" => v.crinkliness = val.as_f32()?.clamp(0.0, 80.0),
                     "start_pct" => v.start_pct = val.as_f32()?.clamp(0.0, 100.0),
                     "end_pct" => v.end_pct = val.as_f32()?.clamp(0.0, 100.0),

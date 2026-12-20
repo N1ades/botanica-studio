@@ -707,7 +707,7 @@ fn tool_schemas() -> Vec<Value> {
         tool_def("tree_list_library", "List built-in species presets and installed CC0/CC-BY bark/leaf/stump textures.", json!({}), &[]),
         tool_def("tree_list_samples", "List all 46 Tree It CC-BY .tre samples from samples Library and whether each has an exact 1-to-1 binary mesh cache.", json!({}), &[]),
         tool_def("tree_load_sample", "Load any Tree It .tre sample by name (e.g. 'oak', 'spruce', 'birch/birch') or full path. Loads 1-to-1 exact mesh in <1ms when cached.", json!({ "sample": { "type": "string" } }), &["sample"]),
-        tool_def("tree_load_preset", "Load any of 38 built-in procedural species presets (trees: spruce, oak, birch, sakura, bonsai, willow, redwood, palm...; bushes: bush, rose_bush, hydrangea_bush, berry_bush, boxwood_hedge, azalea_shrub; flowers: lavender_clump, sunflower, wildflower_meadow, lotus_pond; vines: wisteria_tree, ivy_oak, jungle_liana, hanging_ivy, bramble_vine).", json!({ "preset": { "type": "string" } }), &["preset"]),
+        tool_def("tree_load_preset", "Load any of 56 built-in procedural species presets (trees: spruce, oak, birch, sakura, bonsai...; bushes: bush, rose_bush, hydrangea_bush, berry_bush, boxwood_hedge, azalea_shrub; grasses/herbs: meadow_grass, wheat_field, pampas_grass, cattail_reed, basil_herb, rosemary_herb; flowers: lavender_clump, sunflower, wildflower_meadow, lotus_pond, red_poppy, orchid, peony_bush; houseplants: monstera, aloe_vera, snake_plant; vines: wisteria_tree, ivy_oak, jungle_liana, hanging_ivy, bramble_vine; veggies: tomato_plant, pumpkin_vine, corn_stalk, cabbage_patch, carrot_plant, strawberry_patch).", json!({ "preset": { "type": "string" } }), &["preset"]),
         tool_def("tree_new", "Create a new clean project (mode: 'tree' or 'branch').", json!({ "mode": { "type": "string", "enum": ["tree", "branch"] } }), &[]),
         tool_def("tree_open", "Open a .ntree.json project or .tre sample file.", json!({ "path": { "type": "string" } }), &["path"]),
         tool_def("tree_open_component", "Import only trunk, branches, leaves, or meshes from another project file.", json!({ "component": { "type": "string", "enum": ["trunk", "branches", "leaves", "meshes"] }, "path": { "type": "string" } }), &["component", "path"]),
@@ -716,7 +716,7 @@ fn tool_schemas() -> Vec<Value> {
         tool_def("tree_redo", "Redo an undone edit.", json!({}), &[]),
         tool_def("tree_randomize", "Randomize tree seed and rebuild mesh.", json!({}), &[]),
         tool_def("tree_list_generators", "List all Trunk, Branch, Leaf, Vine, and Mesh generators and their selection state.", json!({}), &[]),
-        tool_def("tree_add_generator", "Add a generator: trunk, branch, twig, roots, knots, leaf, frond, flower, wildflowers, bush, hedge, rose_bush, vine, ivy, liana, hanging_moss, wisteria, or mesh.", json!({ "kind": { "type": "string" } }), &["kind"]),
+        tool_def("tree_add_generator", "Add a generator: trunk, branch, twig, roots, knots, leaf, frond, flower, wildflowers, bush, hedge, rose_bush, grass, herb, vegetable, vine, ivy, liana, hanging_moss, wisteria, or mesh.", json!({ "kind": { "type": "string" } }), &["kind"]),
         tool_def("tree_generator_action", "Run select, duplicate, delete, rename, or show_only on a generator.", json!({
             "tab": { "type": "string" },
             "action": { "type": "string", "enum": ["select", "duplicate", "delete", "rename", "show_only"] },
@@ -746,7 +746,7 @@ fn tool_schemas() -> Vec<Value> {
             "path": { "type": "string" },
             "generator_index": { "type": "integer" }
         }), &["tab", "slot"]),
-        tool_def("tree_load_custom_mesh", "Configure Mesh tab generator with a primitive (sphere, cube, cylinder, cone, plane) or external .obj file.", json!({
+        tool_def("tree_load_custom_mesh", "Configure Mesh tab generator with a primitive (sphere, cube, cylinder, cone, plane, pumpkin, tomato, corn_ear, bell_pepper, strawberry, cabbage_head, aloe_rosette, carrot_root) or external .obj file.", json!({
             "generator_index": { "type": "integer" },
             "primitive": { "type": "string" },
             "obj_path": { "type": "string" },
@@ -859,7 +859,7 @@ fn tool_schemas() -> Vec<Value> {
             "salt": { "type": "integer" },
             "select_index": { "type": "integer" }
         }), &[]),
-        tool_def("tree_generate_biome", "Generate a complete cohesive multi-species biome asset pack (temperate_forest, japanese_garden, boreal_taiga, savanna_desert, tropical_jungle, winter_alpine, flower_meadow, overgrown_ruins) with manifest JSON.", json!({
+        tool_def("tree_generate_biome", "Generate a complete cohesive multi-species biome asset pack (temperate_forest, japanese_garden, boreal_taiga, savanna_desert, tropical_jungle, winter_alpine, flower_meadow, overgrown_ruins, kitchen_garden, wild_grassland) with manifest JSON.", json!({
             "biome": { "type": "string" },
             "output_dir": { "type": "string" },
             "format": { "type": "string", "enum": ["glb", "fbx", "obj"] },

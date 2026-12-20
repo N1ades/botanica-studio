@@ -97,6 +97,7 @@ struct LaunchArgs {
     camera: Option<CameraPreset>,
     initial_tab: Option<TabKind>,
     initial_preset_cat: Option<String>,
+    screenshot_out: Option<PathBuf>,
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -154,6 +155,10 @@ fn parse_launch_args() -> LaunchArgs {
             "--preset-cat" if i + 1 < args.len() => {
                 i += 1;
                 out.initial_preset_cat = Some(args[i].clone());
+            }
+            "--screenshot" if i + 1 < args.len() => {
+                i += 1;
+                out.screenshot_out = Some(PathBuf::from(&args[i]));
             }
             "--appearance" => out.open_appearance = true,
             "--export-modal" => out.open_export = true,
@@ -217,6 +222,9 @@ struct NyadesTreeLiquidApp {
     leaf_textures: Vec<String>,
     status_notice: String,
     last_op_us: u64,
+    screenshot_out: Option<PathBuf>,
+    screenshot_frames: u32,
+    screenshot_done: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl NyadesTreeLiquidApp {
@@ -250,7 +258,7 @@ impl NyadesTreeLiquidApp {
         let live_sync = LiveSyncServer::start();
 
         let mut session = TreeSession::new();
-        let mut status_notice = String::from("Ready · PBR + Liquid Glass Studio v0.6");
+        let mut status_notice = String::from("Ready · PBR + Liquid Glass Studio v0.7");
         if let Some(ref target) = launch.target {
             let opened_sample = if !target.eq_ignore_ascii_case("spruce_2m_4br")
                 && !target.eq_ignore_ascii_case("branch_only")
@@ -344,6 +352,9 @@ impl NyadesTreeLiquidApp {
             },
             status_notice,
             last_op_us,
+            screenshot_out: launch.screenshot_out,
+            screenshot_frames: 0,
+            screenshot_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -631,82 +642,93 @@ impl NyadesTreeLiquidApp {
                     self.route = StudioRoute::Presets;
                 }
 
-                ui.add_space(6.0);
-                section_micro_header(ui, "Add generator", t);
-                let col_w = (inner.width() - 6.0) * 0.5;
-                egui::Grid::new("qw_gen_add_grid").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                    let gens = [
-                        ("+Trunk", GeneratorAddKind::Trunk),
-                        ("+Branch", GeneratorAddKind::Branch),
-                        ("+Twig", GeneratorAddKind::Twig),
-                        ("+Roots", GeneratorAddKind::Roots),
-                        ("+Leaf", GeneratorAddKind::Leaf),
-                        ("+Frond", GeneratorAddKind::Frond),
-                        ("+Flower", GeneratorAddKind::Flower),
-                        ("+Wildflw", GeneratorAddKind::Wildflowers),
-                        ("+Bush", GeneratorAddKind::Bush),
-                        ("+Rose", GeneratorAddKind::RoseBush),
-                        ("+Vine", GeneratorAddKind::Vine),
-                        ("+Ivy", GeneratorAddKind::Ivy),
-                        ("+Liana", GeneratorAddKind::Liana),
-                        ("+Wisteria", GeneratorAddKind::Wisteria),
-                        ("+Mesh", GeneratorAddKind::Mesh),
-                    ];
-                    for (i, (lbl, kind)) in gens.iter().enumerate() {
-                        if glass_pill_button(ui, None, lbl, false, t, col_w, 22.0).clicked() {
-                            let (tab, _, nm) = self.session.add_generator(*kind);
-                            self.active_tab = tab;
-                            self.route = StudioRoute::Viewport;
-                            self.sync_after_edit(false);
-                            self.status_notice = format!("Added {nm}");
-                        }
-                        if i % 2 == 1 {
+                if self.route == StudioRoute::Viewport {
+                    ui.add_space(6.0);
+                    section_micro_header(ui, "Add generator", t);
+                    ui.set_max_width(inner.width());
+                    let col_w = ((inner.width() - 6.0) * 0.5).floor();
+                    egui::Grid::new("qw_gen_add_grid")
+                        .num_columns(2)
+                        .min_col_width(col_w)
+                        .max_col_width(col_w)
+                        .spacing([6.0, 4.0])
+                        .show(ui, |ui| {
+                            let gens = [
+                                ("+Trunk", GeneratorAddKind::Trunk),
+                                ("+Branch", GeneratorAddKind::Branch),
+                                ("+Roots", GeneratorAddKind::Roots),
+                                ("+Leaf", GeneratorAddKind::Leaf),
+                                ("+Flower", GeneratorAddKind::Flower),
+                                ("+Bush", GeneratorAddKind::Bush),
+                                ("+Grass", GeneratorAddKind::Grass),
+                                ("+Herb", GeneratorAddKind::Herb),
+                                ("+Veggie", GeneratorAddKind::Vegetable),
+                                ("+Vine", GeneratorAddKind::Vine),
+                                ("+Wisteria", GeneratorAddKind::Wisteria),
+                                ("+Liana", GeneratorAddKind::Liana),
+                                ("+Mesh", GeneratorAddKind::Mesh),
+                            ];
+                            for (i, (lbl, kind)) in gens.iter().enumerate() {
+                                if glass_pill_button(ui, None, lbl, false, t, col_w, 22.0).clicked() {
+                                    let (tab, _, nm) = self.session.add_generator(*kind);
+                                    self.active_tab = tab;
+                                    self.route = StudioRoute::Viewport;
+                                    self.sync_after_edit(false);
+                                    self.status_notice = format!("Added {nm}");
+                                }
+                                if i % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                            if glass_pill_button(ui, None, "Open...", false, t, col_w, 22.0).clicked() {
+                                self.open_file_dialog();
+                            }
                             ui.end_row();
-                        }
-                    }
-                    if glass_pill_button(ui, None, "Open...", false, t, col_w, 22.0).clicked() {
-                        self.open_file_dialog();
-                    }
-                    ui.end_row();
-                });
-
-                ui.add_space(5.0);
-                section_micro_header(ui, "Active generator", t);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    let tw = (inner.width() - 10.0) / 3.0;
-                    if glass_pill_button(ui, None, "Dup", false, t, tw, 25.0).clicked()
-                        && self.session.generator_action(self.active_tab, "duplicate", None, None).is_ok()
-                    {
-                        self.sync_after_edit(false);
-                    }
-                    let solo = self.session.project.show_only_generator.is_some();
-                    if glass_pill_button(ui, None, "Solo", solo, t, tw, 25.0).clicked()
-                        && self.session.generator_action(self.active_tab, "show_only", None, None).is_ok()
-                    {
-                        self.sync_after_edit(false);
-                    }
-                    if glass_pill_button(ui, None, "Del", false, t, tw, 25.0).clicked()
-                        && self.session.generator_action(self.active_tab, "delete", None, None).is_ok()
-                    {
-                        self.sync_after_edit(false);
-                    }
-                });
-
-                // Bottom pinned Quota Watch status block + Live MCP Sync indicator
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.horizontal(|ui| {
-                        let sync_txt = if let Some(ref srv) = self.live_sync {
-                            format!("MCP Sync :{}", srv.port)
-                        } else {
-                            "Liquid Glass".into()
-                        };
-                        ui.label(egui::RichText::new(sync_txt).size(11.2).color(t.muted));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new("v0.6.0").font(FontId::monospace(11.0)).color(t.muted));
                         });
+
+                    ui.add_space(5.0);
+                    section_micro_header(ui, "Active generator", t);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let tw = ((inner.width() - 10.0) / 3.0).floor();
+                        if glass_pill_button(ui, None, "Dup", false, t, tw, 24.0).clicked()
+                            && self.session.generator_action(self.active_tab, "duplicate", None, None).is_ok()
+                        {
+                            self.sync_after_edit(false);
+                        }
+                        let solo = self.session.project.show_only_generator.is_some();
+                        if glass_pill_button(ui, None, "Solo", solo, t, tw, 24.0).clicked()
+                            && self.session.generator_action(self.active_tab, "show_only", None, None).is_ok()
+                        {
+                            self.sync_after_edit(false);
+                        }
+                        if glass_pill_button(ui, None, "Del", false, t, tw, 24.0).clicked()
+                            && self.session.generator_action(self.active_tab, "delete", None, None).is_ok()
+                        {
+                            self.sync_after_edit(false);
+                        }
                     });
+                }
+
+                // Bottom pinned Quota Watch status block + Live MCP Sync indicator (clamped strictly to sidebar width!)
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.set_max_width(inner.width());
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner.width(), 16.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            let sync_txt = if let Some(ref srv) = self.live_sync {
+                                format!("MCP Sync :{}", srv.port)
+                            } else {
+                                "Liquid Glass".into()
+                            };
+                            ui.label(egui::RichText::new(sync_txt).size(11.0).color(t.muted));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new("v0.7.0").font(FontId::monospace(10.8)).color(t.muted));
+                            });
+                        },
+                    );
                     let is_exact = self.session.exact_sample_path.is_some();
                     ui.label(
                         egui::RichText::new(if is_exact {
@@ -751,10 +773,10 @@ impl NyadesTreeLiquidApp {
 
                 ui.horizontal_centered(|ui| {
                     let title = match self.route {
-                        StudioRoute::Viewport => "Tree studio",
-                        StudioRoute::Breed => "Breed mutations",
-                        StudioRoute::Samples => "Samples library",
-                        StudioRoute::Presets => "Species & biomes",
+                        StudioRoute::Viewport => "Tree Studio",
+                        StudioRoute::Breed => "Breed Mutations",
+                        StudioRoute::Samples => "Samples Library",
+                        StudioRoute::Presets => "Species & Biomes",
                     };
                     ui.label(egui::RichText::new(title).font(semibold_font(22.0)).color(t.fg));
 
@@ -1642,6 +1664,10 @@ impl NyadesTreeLiquidApp {
                 ("Tulip", FlowerStyle::Tulip),
                 ("Wister", FlowerStyle::Wisteria),
                 ("Bell", FlowerStyle::Bell),
+                ("Poppy", FlowerStyle::Poppy),
+                ("Orchid", FlowerStyle::Orchid),
+                ("LavSpk", FlowerStyle::LavenderSpike),
+                ("Peony", FlowerStyle::Peony),
             ] {
                 if glass_pill_button(ui, None, lbl, lf.flower_style == st, t, 58.0, 23.0).clicked() {
                     lf.flower_style = st;
@@ -1774,6 +1800,9 @@ impl NyadesTreeLiquidApp {
         if vn.mode == VineMode::HelicalClimb {
             ch |= glass_slider(ui, "Helix Turns", &mut vn.helix_turns, 0.2, 8.0, 1, "", t);
             ch |= glass_slider(ui, "Bark Hug Offset", &mut vn.hug_offset_mm, 0.0, 60.0, 1, "mm", t);
+        } else if vn.mode == VineMode::GroundCreeper {
+            ch |= glass_slider(ui, "Arch Height", &mut vn.arch_height_m, 0.0, 1.8, 2, "m", t);
+            ch |= glass_slider(ui, "Sag / Curl", &mut vn.sag, 0.02, 1.1, 2, "", t);
         } else {
             ch |= glass_slider(ui, "Sag / Curl", &mut vn.sag, 0.02, 1.1, 2, "", t);
         }
@@ -1800,6 +1829,9 @@ impl NyadesTreeLiquidApp {
                     ("Lily", FlowerStyle::Lily),
                     ("Hydran", FlowerStyle::Hydrangea),
                     ("Lotus", FlowerStyle::Lotus),
+                    ("Poppy", FlowerStyle::Poppy),
+                    ("Orchid", FlowerStyle::Orchid),
+                    ("Peony", FlowerStyle::Peony),
                 ] {
                     if glass_pill_button(ui, None, lbl, vn.flower_style == st, t, 58.0, 23.0).clicked() {
                         vn.flower_style = st;
@@ -1849,14 +1881,23 @@ impl NyadesTreeLiquidApp {
         if glass_slider(ui, "Count", &mut cnt, 0.0, 120.0, 0, "", t) { m.count = cnt as u32; ch = true; }
         ch |= glass_slider(ui, "Scale", &mut m.scale, 5.0, 200.0, 1, "%", t);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
             for (lbl, prim) in [
                 ("Sphere", PrimitiveType::Sphere),
                 ("Box", PrimitiveType::Box),
                 ("Cylinder", PrimitiveType::Cylinder),
                 ("Cone", PrimitiveType::Cone),
+                ("Pumpkin", PrimitiveType::Pumpkin),
+                ("Tomato", PrimitiveType::Tomato),
+                ("Corn", PrimitiveType::CornEar),
+                ("Pepper", PrimitiveType::BellPepper),
+                ("Berry", PrimitiveType::Strawberry),
+                ("Cabbage", PrimitiveType::CabbageHead),
+                ("Aloe", PrimitiveType::AloeRosette),
+                ("Carrot", PrimitiveType::CarrotRoot),
                 ("Custom OBJ", PrimitiveType::CustomObj),
             ] {
-                if glass_pill_button(ui, None, lbl, m.primitive == prim, t, 74.0, 25.0).clicked() {
+                if glass_pill_button(ui, None, lbl, m.primitive == prim, t, 68.0, 24.0).clicked() {
                     m.primitive = prim;
                     ch = true;
                 }
@@ -2138,31 +2179,31 @@ impl NyadesTreeLiquidApp {
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("{} Built-in Procedural Species (Trees, Bushes, Flowers & Vines)", PRESET_NAMES.len()))
+                        egui::RichText::new(format!("{} Built-in Procedural Species (Trees, Bushes, Grasses, Flowers, Plants, Vines & Veggies)", PRESET_NAMES.len()))
                             .font(semibold_font(15.0))
                             .color(t.fg),
                     );
                 });
                 ui.add_space(6.0);
 
-                // Category filter pills (All, Trees, Bushes, Flowers, Vines)
+                // Category filter pills (All, Trees, Bushes, Grasses, Flowers, Plants, Vines, Veggies)
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                    for cat in ["All", "Trees", "Bushes", "Flowers", "Vines"] {
+                    for cat in ["All", "Trees", "Bushes", "Grasses", "Flowers", "Plants", "Vines", "Veggies"] {
                         let cnt = if cat == "All" {
                             PRESET_NAMES.len()
                         } else {
                             PRESET_NAMES.iter().filter(|n| preset_category(n) == cat).count()
                         };
                         let lbl = format!("{cat} ({cnt})");
-                        if glass_pill_button(ui, None, &lbl, self.preset_category_filter == cat, t, 78.0, 25.0).clicked() {
+                        if glass_pill_button(ui, None, &lbl, self.preset_category_filter == cat, t, 82.0, 25.0).clicked() {
                             self.preset_category_filter = cat.to_string();
                         }
                     }
                 });
                 ui.add_space(6.0);
 
-                // 1-click Biome Pack strip (8 biomes)
+                // 1-click Biome Pack strip (10 biomes)
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                     ui.label(egui::RichText::new("Export Biome Pack:").size(12.0).color(t.muted));
@@ -2608,6 +2649,66 @@ impl eframe::App for NyadesTreeLiquidApp {
         }
 
         self.draw_elevated_modal(ctx, screen, pointer, focused);
+
+        // Built-in GPU glReadPixels `--screenshot <path.png>` capture (works even on locked/headless desktops!)
+        if self.screenshot_done.load(std::sync::atomic::Ordering::Acquire) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if let Some(ref out_path) = self.screenshot_out {
+            self.screenshot_frames += 1;
+            let tex_busy = self.gl_renderer.lock().map(|r| r.has_pending_textures()).unwrap_or(false);
+            let thumb_busy = self.thumbs.has_pending();
+            let min_frames = if self.route == StudioRoute::Presets { 36 } else { 6 };
+            if (self.screenshot_frames >= min_frames && !tex_busy && !thumb_busy) || self.screenshot_frames >= 90 {
+                let save_path = out_path.clone();
+                let done_flag = self.screenshot_done.clone();
+                self.screenshot_out = None;
+                let cb = egui::PaintCallback {
+                    rect: screen,
+                    callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                        use glow::HasContext as _;
+                        let gl = painter.gl();
+                        let vp = info.viewport_in_pixels();
+                        let w = vp.width_px.max(1) as usize;
+                        let h = vp.height_px.max(1) as usize;
+                        let mut buf = vec![0u8; w * h * 4];
+                        unsafe {
+                            gl.finish();
+                            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                            gl.read_pixels(
+                                vp.left_px,
+                                vp.from_bottom_px,
+                                vp.width_px,
+                                vp.height_px,
+                                glow::RGBA,
+                                glow::UNSIGNED_BYTE,
+                                glow::PixelPackData::Slice(Some(&mut buf)),
+                            );
+                        }
+                        // Flip OpenGL bottom-up rows to standard top-down PNG & force opaque alpha
+                        let mut flipped = vec![0u8; w * h * 4];
+                        for y in 0..h {
+                            let src = &buf[(h - 1 - y) * w * 4..(h - y) * w * 4];
+                            let dst = &mut flipped[y * w * 4..(y + 1) * w * 4];
+                            dst.copy_from_slice(src);
+                            for px in dst.chunks_exact_mut(4) {
+                                px[3] = 255;
+                            }
+                        }
+                        let _ = image::save_buffer_with_format(
+                            &save_path,
+                            &flipped,
+                            w as u32,
+                            h as u32,
+                            image::ColorType::Rgba8,
+                            image::ImageFormat::Png,
+                        );
+                        done_flag.store(true, std::sync::atomic::Ordering::Release);
+                    })),
+                };
+                ctx.layer_painter(LayerId::new(Order::Debug, Id::new("qw_gpu_screenshot"))).add(cb);
+            }
+            ctx.request_repaint();
+        }
     }
 }
 

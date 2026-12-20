@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "tree-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64",
  "bytemuck",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "tree-wasm"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde_json",
  "tree-core",

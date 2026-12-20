@@ -945,6 +945,7 @@ uniform sampler2D u_trans_tex;
 uniform sampler2D u_shadow_map;
 
 uniform vec3 u_base_color;
+uniform float u_tint_weight;
 uniform int u_alpha_test;
 uniform int u_has_tex;
 uniform int u_double_sided;
@@ -1023,16 +1024,19 @@ void main() {
     }
 
     vec3 Ng = normalize(v_norm);
-    if (!gl_FrontFacing) Ng = -Ng;
+    // Preserve transferred spherical crown normals on alpha-tested foliage cards (SpeedTree/UE5 pipeline)
+    // so double-sided backfaces and CrossQuads never invert to pitch black.
+    if (!gl_FrontFacing && u_alpha_test == 0) Ng = -Ng;
     vec3 N = perturb_normal(Ng, v_world_pos, v_uv);
     vec3 L = normalize(u_sun_dir);
     vec3 V = normalize(u_eye - v_world_pos);
     vec3 H = normalize(L + V);
     float ndl = max(dot(N, L), 0.0);
-    float wrap = max((dot(N, L) + 0.42) / 1.42, 0.0);
+    float wrap = max((dot(N, L) + 0.56) / 1.56, 0.0);
     float hemi = 0.5 + 0.5 * N.y;
-    vec3 sky_amb = mix(u_ambient_color * 0.68, u_ambient_color * 1.28 + vec3(0.09, 0.13, 0.19), hemi);
-    float ao = clamp(v_wind.a, 0.18, 1.0);
+    vec3 sky_amb = pow(max(u_ambient_color, vec3(0.01)), vec3(2.2));
+    sky_amb = mix(sky_amb * 0.72 + vec3(0.03, 0.04, 0.03), sky_amb * 1.45 + vec3(0.06, 0.09, 0.14), hemi);
+    float ao = clamp(v_wind.a, 0.22, 1.0);
 
     if (eff_mode == 2) { frag_color = vec4(v_wind.x, v_wind.y, v_wind.z, 1.0); return; }
     if (eff_mode == 4) { frag_color = vec4(N * 0.5 + 0.5, 1.0); return; }
@@ -1050,29 +1054,47 @@ void main() {
     float rough = clamp(texture(u_rough_tex, v_uv).r, 0.18, 0.98);
     float trans = texture(u_trans_tex, v_uv).r;
 
-    vec3 albedo = (eff_mode == 0 || u_has_tex == 0)
-        ? (u_base_color * v_color.rgb)
-        : (tex.rgb * mix(vec3(1.0), u_base_color * v_color.rgb, 0.45));
-    float diff = (u_alpha_test != 0 || u_double_sided != 0) ? wrap : max((dot(N, L) + 0.15) / 1.15, 0.0);
+    // Proper sRGB -> Linear decode (eliminating double-squared bark/leaf mud!)
+    vec3 tex_lin = pow(max(tex.rgb, vec3(0.0001)), vec3(2.2));
+    vec3 vc_lin = pow(max(v_color.rgb, vec3(0.0001)), vec3(2.2));
+    vec3 sun_lin = pow(max(u_sun_color, vec3(0.01)), vec3(2.2));
 
-    // Subtle GGX-like microfacet specular highlight
-    float shininess = mix(42.0, 4.0, rough * rough);
-    float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.28, 0.03, rough) * shadow * ndl;
-
-    // Leaf & 3D Flower Petal Subsurface Scattering (warm backlit translucency glow!)
-    vec3 sss = vec3(0.0);
-    if (u_alpha_test != 0 || u_double_sided != 0) {
-        float back = pow(clamp(dot(V, -L + N * 0.42), 0.0, 1.0), 3.0);
-        float sss_amt = (0.28 + 0.52 * trans) * (0.35 + 0.65 * shadow);
-        sss = albedo * u_sun_color * (back * sss_amt * 1.15);
+    vec3 albedo;
+    if (eff_mode == 0 || u_has_tex == 0) {
+        albedo = vc_lin;
+    } else {
+        albedo = tex_lin * mix(vec3(1.0), vc_lin, clamp(u_tint_weight, 0.0, 1.0));
     }
 
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * 0.14 * (0.4 + 0.6 * hemi);
-    vec3 lit = albedo * (sky_amb * ao + u_sun_color * diff * shadow * 1.25 * ao)
-             + sss * ao
-             + u_sun_color * (spec + rim) * ao;
+    bool is_foliage = (u_alpha_test != 0 || u_double_sided != 0);
+    float nv = is_foliage ? abs(dot(N, V)) : max(dot(N, V), 0.0);
+    float diff = is_foliage ? wrap : max((dot(N, L) + 0.22) / 1.22, 0.0);
+    // Soften shadow floor slightly on translucent foliage so canopies stay lush & dimensional
+    float eff_shadow = is_foliage ? mix(0.48, 1.0, shadow) : mix(0.32, 1.0, shadow);
 
-    frag_color = vec4(aces_tonemap(lit * 1.08), 1.0);
+    // Restrained dielectric specular (subtle waxy leaf glint; matte on bark & flower discs)
+    float shininess = mix(48.0, 6.0, rough * rough);
+    float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.15, 0.006, rough * rough) * eff_shadow * ndl;
+
+    // Rich botanical Subsurface Scattering (backlit + omnidirectional translucent canopy bounce)
+    vec3 sss = vec3(0.0);
+    if (is_foliage) {
+        float back = pow(clamp(dot(V, -L + N * 0.32), 0.0, 1.0), 2.4);
+        float sss_amt = (0.28 + 0.58 * trans) * (0.45 + 0.55 * shadow);
+        vec3 sss_tint = albedo * vec3(1.12, 1.18, 0.72);
+        // Subtle green/petal bounce fill prevents shadowed foliage from collapsing to flat charcoal
+        vec3 bounce = albedo * vec3(0.88, 1.08, 0.78) * (0.12 + 0.16 * trans) * (0.55 + 0.45 * hemi);
+        sss = sss_tint * sun_lin * (back * sss_amt * 1.10) + bounce;
+    }
+
+    // Tinted velvety rim sheen using abs(N.V) so backfaces never fog to muddy grey-brown!
+    float rim = pow(1.0 - nv, 3.5) * 0.055 * (0.35 + 0.65 * hemi) * eff_shadow;
+    vec3 lit = albedo * (sky_amb * (0.45 + 0.55 * ao) + sun_lin * diff * eff_shadow * 1.48 * ao)
+             + sss * ao
+             + (sun_lin * spec + mix(albedo, sun_lin, 0.35) * rim) * ao;
+
+    vec3 mapped = aces_tonemap(lit * 1.04);
+    frag_color = vec4(pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
 }
 "#;
 
@@ -2019,6 +2041,7 @@ impl LiquidGlassRenderer {
 
                 let loc_model = gl.get_uniform_location(self.tree_prog, "u_model");
                 let loc_base = gl.get_uniform_location(self.tree_prog, "u_base_color");
+                let loc_tint_w = gl.get_uniform_location(self.tree_prog, "u_tint_weight");
                 let loc_alpha = gl.get_uniform_location(self.tree_prog, "u_alpha_test");
                 let loc_has_tex = gl.get_uniform_location(self.tree_prog, "u_has_tex");
                 let loc_ds = gl.get_uniform_location(self.tree_prog, "u_double_sided");
@@ -2042,7 +2065,14 @@ impl LiquidGlassRenderer {
                         gl.active_texture(glow::TEXTURE3);
                         gl.bind_texture(glow::TEXTURE_2D, Some(ht));
 
+                        let tint_w = match sm.tex_diffuse.as_deref() {
+                            Some(p) if p.contains("petal_soft") => 1.0_f32,
+                            Some(_) if sm.alpha_test => 0.36_f32,
+                            Some(_) => 0.28_f32,
+                            None => 1.0_f32,
+                        };
                         gl.uniform_3_f32(loc_base.as_ref(), sm.base_color[0], sm.base_color[1], sm.base_color[2]);
+                        gl.uniform_1_f32(loc_tint_w.as_ref(), tint_w);
                         gl.uniform_1_i32(loc_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
                         gl.uniform_1_i32(loc_has_tex.as_ref(), if sm.tex_diffuse.is_some() { 1 } else { 0 });
                         gl.uniform_1_i32(loc_ds.as_ref(), if sm.double_sided { 1 } else { 0 });

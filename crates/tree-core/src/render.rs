@@ -234,8 +234,11 @@ pub fn render_mesh_to_images(
                             w0 * v0.color[1] + w1 * v1.color[1] + w2 * v2.color[1],
                             w0 * v0.color[2] + w1 * v1.color[2] + w2 * v2.color[2],
                         ];
-                        // If loaded exact sample (vc ~ 1.0), keep texture color rich; if procedural, blend gently
-                        let mix_vc = if (vc[0] - 1.0).abs() < 0.02 && (vc[1] - 1.0).abs() < 0.02 {
+                        let is_petal_tex = sm.texture_diffuse.as_deref().map(|d| d.contains("petal_soft")).unwrap_or(false);
+                        // If loaded exact sample (vc ~ 1.0), keep texture color rich; if petal_soft, preserve full vivid tint; else gentle blend
+                        let mix_vc = if is_petal_tex {
+                            vc
+                        } else if (vc[0] - 1.0).abs() < 0.02 && (vc[1] - 1.0).abs() < 0.02 {
                             [1.0, 1.0, 1.0]
                         } else {
                             [0.45 + 0.55 * vc[0], 0.45 + 0.55 * vc[1], 0.45 + 0.55 * vc[2]]

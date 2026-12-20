@@ -377,12 +377,22 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
             let base_rad = (trunk.radius.max(0.5) * 0.00145) * (g.global_tree_scale / 100.0) * age_rad_mult;
 
             let mut origin = Vec3::new(trunk.offset[0], trunk.offset[1], trunk.offset[2]) * unit_m;
-            if trunk.position_randomize > 0.0 && trunk.count > 1 {
-                let spread = trunk.position_randomize * 0.015 * unit_m * 10.0;
-                let ang = (c as f32 / trunk.count as f32) * TAU + rng.signed() * 0.5;
-                let dist = rng.range(0.25, 1.0) * spread;
-                origin.x += ang.cos() * dist;
-                origin.z += ang.sin() * dist;
+            let mut init_dir = Vec3::Y;
+            if trunk.count > 1 {
+                let ang = (c as f32 / trunk.count as f32) * TAU + rng.signed() * 0.45;
+                if trunk.position_randomize > 0.0 {
+                    let spread = trunk.position_randomize * 0.015 * unit_m * 10.0;
+                    let dist = rng.range(0.25, 1.0) * spread;
+                    origin.x += ang.cos() * dist;
+                    origin.z += ang.sin() * dist;
+                }
+                // Radial root-crown base splay for multi-stem shrubs, flowers, grasses & herbs
+                let bend_mag = trunk.bend_max.abs().max(trunk.bend_min.abs());
+                if bend_mag > 2.0 || trunk.position_randomize > 0.0 {
+                    let splay_deg = (bend_mag * 0.55 + 4.0).clamp(5.0, 32.0) * rng.range(0.45, 1.05);
+                    let sr = splay_deg.to_radians();
+                    init_dir = Vec3::new(ang.cos() * sr.sin(), sr.cos(), ang.sin() * sr.sin()).normalize_or(Vec3::Y);
+                }
             }
 
             let bend_deg = rng.range(trunk.bend_min, trunk.bend_max);
@@ -393,7 +403,7 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
             let spine = build_trunk_spine(
                 ti,
                 origin,
-                Vec3::Y,
+                init_dir,
                 Vec3::X,
                 total_len,
                 base_rad,
@@ -905,17 +915,26 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
         }
     }
 
-    // Estimate canopy center for Tree-mode smooth leaf normals
-    let canopy_center = {
+    // Estimate canopy center, radius, and peak height for spherical leaf normals & analytical canopy AO
+    let (canopy_center, canopy_radius, canopy_max_y) = {
         let mut sum = Vec3::ZERO;
         let mut n = 0usize;
+        let mut max_y = 0.5f32;
         for s in branch_spines.iter().chain(trunk_spines.iter()) {
             if let Some(last) = s.nodes.last() {
                 sum += last.pos;
+                max_y = max_y.max(last.pos.y);
                 n += 1;
             }
         }
-        if n > 0 { sum / n as f32 } else { Vec3::Y }
+        let center = if n > 0 { sum / n as f32 } else { Vec3::Y };
+        let mut max_r = 0.4f32;
+        for s in branch_spines.iter().chain(trunk_spines.iter()) {
+            if let Some(last) = s.nodes.last() {
+                max_r = max_r.max(last.pos.distance(center));
+            }
+        }
+        (center, max_r, max_y)
     };
 
     // ------------------------------------------------------------------
@@ -1083,6 +1102,10 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
             }
 
             let crown_n = (origin - canopy_center).normalize_or(Vec3::Y);
+            let radial_frac = (origin.distance(canopy_center) / canopy_radius.max(0.35)).clamp(0.0, 1.0);
+            let height_frac = (origin.y / canopy_max_y.max(0.45)).clamp(0.0, 1.0);
+            let leaf_ao = ((0.44 + 0.56 * radial_frac) * (0.72 + 0.28 * height_frac)).clamp(0.38, 1.0);
+
             let smooth_n = match leaf.smoothing_orientation {
                 SmoothingOrientation::Tree => crown_n,
                 SmoothingOrientation::Branch => (origin - host.nodes[0].pos).normalize_or(Vec3::Y),
@@ -1091,20 +1114,41 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
             let smooth_w = (leaf.smoothing / 100.0).max(me.leaf_normal_transfer).clamp(0.0, 1.0);
             let frame_x = rng.usize_range(leaf.frames_x.max(1) as usize) as f32;
             let frame_y = rng.usize_range(leaf.frames_y.max(1) as usize) as f32;
+            let is_lily_pad = leaf.texture.diffuse.as_deref().map(|d| d.contains("lily_pad")).unwrap_or(false);
 
             if is_3d_flower {
                 let flower_size = 0.5 * (l_len + l_wid);
-                // Orient 3D blooms outward / slightly upward (or hanging down for Wisteria/Bell)
+                let out_xz = Vec3::new(origin.x, 0.0, origin.z).normalize_or(Vec3::Z);
+                // Botanically authentic 3D bloom axis orientation
                 let bloom_axis = match leaf.flower_style {
                     FlowerStyle::Wisteria => Vec3::NEG_Y,
-                    FlowerStyle::Bell => (fwd * 0.45 - Vec3::Y * 0.85).normalize_or(Vec3::NEG_Y),
-                    FlowerStyle::Lotus | FlowerStyle::Tulip => (Vec3::Y * 0.85 + fwd * 0.35).normalize_or(Vec3::Y),
-                    FlowerStyle::Sunflower => (fwd * 0.72 + Vec3::Y * 0.42).normalize_or(Vec3::Y),
-                    _ => (fwd * 0.55 + Vec3::Y * 0.65).normalize_or(Vec3::Y),
+                    FlowerStyle::Bell => (out_xz * 0.42 + fwd * 0.22 - Vec3::Y * 0.85).normalize_or(Vec3::NEG_Y),
+                    FlowerStyle::Lotus | FlowerStyle::Tulip | FlowerStyle::LavenderSpike => {
+                        (Vec3::Y * 0.90 + out_xz * 0.24 + anchor.tangent * 0.20).normalize_or(Vec3::Y)
+                    }
+                    FlowerStyle::Sunflower => {
+                        // Heliotropic horizontal-diagonal facing toward morning sun so seed disk & rays read clearly!
+                        let sun_face = Vec3::new(0.58, 0.26, 0.77).normalize();
+                        (sun_face * 0.76 + out_xz * 0.30 + Vec3::new(rng.signed() * 0.14, rng.signed() * 0.08, rng.signed() * 0.14)).normalize_or(sun_face)
+                    }
+                    FlowerStyle::Orchid => {
+                        (out_xz * 0.82 + Vec3::Y * 0.22 + fwd * 0.18).normalize_or(Vec3::Z)
+                    }
+                    FlowerStyle::Poppy | FlowerStyle::Peony => {
+                        (Vec3::Y * 0.82 + out_xz * 0.34 + anchor.tangent * 0.25).normalize_or(Vec3::Y)
+                    }
+                    _ => (anchor.tangent * 0.45 + out_xz * 0.38 + Vec3::Y * 0.55).normalize_or(Vec3::Y),
+                };
+                // Nudge blooms cleanly out to shoot tip so petals emerge above surrounding foliage
+                let tip_nudge = match leaf.flower_style {
+                    FlowerStyle::Rose | FlowerStyle::Peony | FlowerStyle::Hydrangea | FlowerStyle::Poppy => {
+                        anchor.tangent * (flower_size * 0.14)
+                    }
+                    _ => Vec3::ZERO,
                 };
                 let (b_up, b_right, b_fwd) = safe_frame(bloom_axis, right);
                 emit_flower_3d(
-                    origin,
+                    origin + tip_nudge,
                     b_up,
                     b_right,
                     b_fwd,
@@ -1114,11 +1158,46 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                     tint,
                     leaf.flower_core_color,
                     smooth_n,
-                    smooth_w * 0.38,
+                    smooth_w * 0.22,
+                    leaf_ao,
                     host.phase,
                     leaf.wind_strength / 100.0,
                     leaf.flutter_strength / 100.0,
                     &mut rng,
+                    &mut verts,
+                    &mut idxs,
+                );
+            } else if is_lily_pad {
+                // Decouple floating water-lily pads horizontally from stalk bases so NO stalk impales a pad center!
+                let off_ang = rng.f32() * TAU;
+                let off_dist = rng.range(0.24, 0.56);
+                let pad_ang = rng.f32() * TAU;
+                let pad_fwd = Vec3::new(pad_ang.cos(), 0.0, pad_ang.sin());
+                let pad_up = Vec3::new(rng.signed() * 0.03, 1.0, rng.signed() * 0.03).normalize();
+                let pad_right = pad_up.cross(pad_fwd).normalize_or(Vec3::X);
+                let pad_center = Vec3::new(
+                    origin.x + off_ang.cos() * off_dist,
+                    0.012 + rng.f32() * 0.016,
+                    origin.z + off_ang.sin() * off_dist,
+                );
+                let pad_origin = pad_center - pad_fwd * (l_len * 0.5);
+                emit_leaf_card(
+                    pad_origin,
+                    pad_fwd,
+                    pad_right,
+                    pad_up,
+                    l_len,
+                    l_wid,
+                    seg_u.max(2),
+                    seg_v.max(2),
+                    leaf,
+                    tint,
+                    Vec3::Y,
+                    0.85,
+                    0.92,
+                    host.phase,
+                    frame_x,
+                    frame_y,
                     &mut verts,
                     &mut idxs,
                 );
@@ -1143,6 +1222,7 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                         tint,
                         smooth_n,
                         smooth_w,
+                        leaf_ao,
                         host.phase,
                         frame_x,
                         frame_y,
@@ -1156,6 +1236,12 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
 
         if !idxs.is_empty() {
             stats.leaf_triangles += idxs.len() / 3;
+            let use_petal_pbr = is_3d_flower && leaf.flower_style != FlowerStyle::LavenderSpike;
+            let petal_tex = if use_petal_pbr {
+                Some(crate::presets::proc_tex_set("proc://flower/petal_soft"))
+            } else {
+                None
+            };
             submeshes.push(SubMesh {
                 name: leaf.name.clone(),
                 kind: PartKind::Leaf,
@@ -1163,11 +1249,27 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 vertices: verts,
                 indices: idxs,
                 base_color: if is_3d_flower { [1.0, 1.0, 1.0] } else { leaf.color_tint },
-                texture_diffuse: if is_3d_flower { None } else { leaf.texture.diffuse.clone() },
-                texture_normal: if is_3d_flower { None } else { leaf.texture.normal.clone() },
-                texture_roughness: if is_3d_flower { None } else { leaf.texture.roughness.clone() },
-                texture_translucency: if is_3d_flower { None } else { leaf.texture.translucency.clone() },
-                alpha_test: if is_3d_flower { false } else { leaf.alpha_test },
+                texture_diffuse: if is_3d_flower {
+                    petal_tex.as_ref().and_then(|t| t.diffuse.clone())
+                } else {
+                    leaf.texture.diffuse.clone()
+                },
+                texture_normal: if is_3d_flower {
+                    petal_tex.as_ref().and_then(|t| t.normal.clone())
+                } else {
+                    leaf.texture.normal.clone()
+                },
+                texture_roughness: if is_3d_flower {
+                    petal_tex.as_ref().and_then(|t| t.roughness.clone())
+                } else {
+                    leaf.texture.roughness.clone()
+                },
+                texture_translucency: if is_3d_flower {
+                    petal_tex.as_ref().and_then(|t| t.translucency.clone())
+                } else {
+                    leaf.texture.translucency.clone()
+                },
+                alpha_test: if is_3d_flower { use_petal_pbr } else { leaf.alpha_test },
                 double_sided: if is_3d_flower { true } else { leaf.back_faces != BackFaceMode::SingleSided },
                 uv2: Vec::new(),
                 bent_normals: Vec::new(),
@@ -1176,8 +1278,9 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
     }
 
     // ------------------------------------------------------------------
-    // 3B. VINES / IVY / LIANAS / HANGING MOSS / WISTERIA / GROUND CREEPERS
+    // 3B. VINES / IVY / LIANAS / HANGING MOSS / WISTERIA / ARCHING BRAMBLES
     // ------------------------------------------------------------------
+    let mut vine_spines: Vec<Spine> = Vec::new();
     for (vi, vine) in project.vines.iter().enumerate() {
         if !vine.visible || vine.count == 0 || !g.show_vines || !is_gen_allowed(TabKind::Vine, vi) {
             continue;
@@ -1202,6 +1305,119 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
         let mut vflw_verts: Vec<Vertex> = Vec::new();
         let mut vflw_idxs: Vec<u32> = Vec::new();
 
+        // Standalone HangingCurtain: emit a physical horizontal weathered timber pergola cross-beam
+        // + thick horizontal entangled runner so hanging ivy curtains NEVER float in mid-air!
+        let standalone_curtain = vine.mode == VineMode::HangingCurtain
+            && branch_spines.is_empty()
+            && trunk_spines.first().and_then(|s| s.nodes.last()).map(|n| n.pos.y).unwrap_or(0.0) <= 0.6;
+        let pergola_y = (vine.length_m + 0.32).clamp(1.2, 4.2);
+        let pergola_half_w = 0.98f32;
+        if standalone_curtain {
+            let beam_tex = crate::presets::proc_tex_set("proc://bark/wood_pergola");
+            let mut bverts = Vec::new();
+            let mut bidxs = Vec::new();
+            let beam_nodes = vec![
+                SpineNode { pos: Vec3::new(-pergola_half_w - 0.14, pergola_y + 0.04, 0.0), tangent: Vec3::X, normal: Vec3::Y, binormal: Vec3::Z, radius: 0.068, t: 0.0 },
+                SpineNode { pos: Vec3::new(0.0, pergola_y + 0.045, 0.0), tangent: Vec3::X, normal: Vec3::Y, binormal: Vec3::Z, radius: 0.068, t: 0.5 },
+                SpineNode { pos: Vec3::new(pergola_half_w + 0.14, pergola_y + 0.04, 0.0), tangent: Vec3::X, normal: Vec3::Y, binormal: Vec3::Z, radius: 0.068, t: 1.0 },
+            ];
+            emit_tube_mesh(
+                &beam_nodes, 8, 0, EndCapMode::Caped, true, 1.0, 2.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 1.0, &Curve::constant(0.0), 0.0, 1.0, 0.04, 0.01,
+                [0.44, 0.34, 0.24], 0.0, 0.0, &mut rng, &mut bverts, &mut bidxs,
+            );
+            // Twin side pergola support posts matching the crossbeam timber + organic climbing post vines!
+            for (pi, sx) in [-pergola_half_w - 0.06, pergola_half_w + 0.06].iter().copied().enumerate() {
+                let post_nodes = vec![
+                    SpineNode { pos: Vec3::new(sx, 0.0, 0.0), tangent: Vec3::Y, normal: Vec3::X, binormal: Vec3::Z, radius: 0.062, t: 0.0 },
+                    SpineNode { pos: Vec3::new(sx, pergola_y + 0.08, 0.0), tangent: Vec3::Y, normal: Vec3::X, binormal: Vec3::Z, radius: 0.060, t: 1.0 },
+                ];
+                emit_tube_mesh(
+                    &post_nodes, 8, 0, EndCapMode::Caped, true, 1.0, 2.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 1.0, &Curve::constant(0.0), 0.0, 1.0, 0.04, 0.01,
+                    [0.44, 0.34, 0.24], 0.0, 0.0, &mut rng, &mut bverts, &mut bidxs,
+                );
+                // 2 organic helical climbing ivy vines winding UP each pergola post so posts look naturally overgrown!
+                for cl in 0..2usize {
+                    let mut pvine_nodes = Vec::with_capacity(15);
+                    for s in 0..=14 {
+                        let u = s as f32 / 14.0;
+                        let ang = (pi as f32 * 1.4 + cl as f32 * PI) + u * TAU * 2.4;
+                        let rad_o = 0.068 + base_rad;
+                        let p = Vec3::new(sx + ang.cos() * rad_o, u * (pergola_y + 0.04), ang.sin() * rad_o);
+                        pvine_nodes.push(SpineNode {
+                            pos: p,
+                            tangent: Vec3::Y,
+                            normal: Vec3::new(ang.cos(), 0.0, ang.sin()),
+                            binormal: Vec3::new(-ang.sin(), 0.0, ang.cos()),
+                            radius: (base_rad * (1.25 - 0.45 * u)).max(0.005),
+                            t: u,
+                        });
+                    }
+                    emit_tube_mesh(
+                        &pvine_nodes, 5, 0, EndCapMode::Tapered, false, 1.0, 1.5, 0.0, 0.0,
+                        0.0, 0.0, 0.0, 0.0, 1.0, &Curve::constant(0.0), 0.0, 1.0, 0.0, 0.05,
+                        vine.stem_color, 0.15 * cl as f32, 0.08, &mut rng, &mut stem_verts, &mut stem_idxs,
+                    );
+                    for lk in 0..10usize {
+                        let u = 0.10 + (lk as f32 / 9.0) * 0.85;
+                        let ang = (pi as f32 * 1.4 + cl as f32 * PI) + u * TAU * 2.4;
+                        let out_n = Vec3::new(ang.cos(), 0.0, ang.sin());
+                        let p = Vec3::new(sx + out_n.x * 0.078, u * pergola_y, out_n.z * 0.078);
+                        let fwd = (out_n * 0.78 + Vec3::Y * 0.18 + Vec3::new(-out_n.z, 0.0, out_n.x) * (if lk % 2 == 0 { 0.45 } else { -0.45 })).normalize();
+                        let (_, lr, lu) = safe_frame(fwd, out_n);
+                        emit_simple_leaf_card(
+                            p, fwd, lr, lu, vine.leaf_size_m * 0.92, vine.leaf_size_m * 0.86,
+                            18.0_f32.to_radians(), 14.0_f32.to_radians(), vine.leaf_color,
+                            (out_n * 0.6 + Vec3::Y * 0.4).normalize(), 0.62, 0.80, 0.2, 0.08, 0.12,
+                            &mut vleaf_verts, &mut vleaf_idxs,
+                        );
+                    }
+                }
+            }
+            stats.branch_triangles += bidxs.len() / 3;
+            submeshes.push(SubMesh {
+                name: format!("{} (Pergola Frame)", vine.name),
+                kind: PartKind::Branch,
+                generator_index: vi,
+                vertices: bverts,
+                indices: bidxs,
+                base_color: [0.46, 0.36, 0.26],
+                texture_diffuse: beam_tex.diffuse,
+                texture_normal: beam_tex.normal,
+                texture_roughness: beam_tex.roughness,
+                texture_translucency: None,
+                alpha_test: false,
+                double_sided: false,
+                uv2: Vec::new(),
+                bent_normals: Vec::new(),
+            });
+            // Thick twisted horizontal runner climbing along the top beam
+            let mut top_pts = Vec::with_capacity(17);
+            for i in 0..=16 {
+                let u = i as f32 / 16.0;
+                let bx = -pergola_half_w + u * pergola_half_w * 2.0;
+                let a = u * TAU * 3.0;
+                top_pts.push(SpineNode {
+                    pos: Vec3::new(bx, pergola_y + 0.04 + a.sin() * 0.075, a.cos() * 0.075),
+                    tangent: Vec3::X,
+                    normal: Vec3::Y,
+                    binormal: Vec3::Z,
+                    radius: (base_rad * 1.45).clamp(0.010, 0.032),
+                    t: u,
+                });
+            }
+            emit_tube_mesh(
+                &top_pts, 5, 0, EndCapMode::Tapered, false, 1.0, 1.5, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 1.0, &Curve::constant(0.0), 0.0, 1.0, 0.0, 0.06,
+                vine.stem_color, 0.1, 0.05, &mut rng, &mut stem_verts, &mut stem_idxs,
+            );
+        }
+
+        let is_wisteria_card_drape = vine.mode == VineMode::HangingCurtain
+            && vine.flower_style == FlowerStyle::Card
+            && vine.flower_texture.diffuse.as_deref().map(|s| s.contains("wisteria_raceme")).unwrap_or(false);
+
         for c in 0..vine.count as usize {
             let phase = rng.f32();
             let mut pts: Vec<Vec3> = Vec::with_capacity(v_segs + 1);
@@ -1222,8 +1438,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                     };
                     let theta0 = (c as f32 / vine.count.max(1) as f32) * TAU + rng.signed() * 0.45;
                     let spin_sign = if c % 2 == 0 { 1.0 } else { -1.0 };
-                    let turns = vine.helix_turns * rng.range(0.75, 1.20);
-                    let end_t = (s_min + (s_max - s_min) * rng.range(0.72, 1.0)).clamp(s_min + 0.05, 1.0);
+                    let turns = vine.helix_turns * rng.range(0.78, 1.18);
+                    let end_t = (s_min + (s_max - s_min) * rng.range(0.75, 1.0)).clamp(s_min + 0.05, 1.0);
                     for i in 0..=v_segs {
                         let u = i as f32 / v_segs as f32;
                         let wobble = (u * 11.0 + phase * TAU).sin() * (vine.crinkliness / 100.0) * 0.55;
@@ -1232,7 +1448,7 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                             let th = s_min + (end_t - s_min) * u;
                             let an = host.sample(th);
                             let radial = (an.normal * ang.cos() + an.binormal * ang.sin()).normalize_or(Vec3::X);
-                            let r_dist = an.radius + hug_off + base_rad * (1.0 - 0.55 * u)
+                            let r_dist = an.radius + hug_off + base_rad * (0.95 - 0.50 * u)
                                 + (u * 17.0 + phase * 12.0).cos() * (vine.crinkliness / 100.0) * 0.015;
                             let mut p = an.pos + radial * r_dist;
                             if !sc.obstacles.is_empty() {
@@ -1241,7 +1457,6 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                             pts.push(p);
                             out_dirs.push(radial);
                         } else {
-                            // Standalone coiled vine trellis
                             let h = vine.length_m.max(0.5);
                             let rr = (0.16 + 0.06 * (1.0 - u)) + hug_off;
                             let radial = Vec3::new(ang.cos(), 0.0, ang.sin());
@@ -1251,42 +1466,57 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                     }
                 }
                 VineMode::HangingCurtain => {
-                    let has_branches = !branch_spines.is_empty();
-                    let origin = if has_branches {
-                        let host = &branch_spines[c % branch_spines.len()];
+                    // Strictly filter to ELEVATED canopy branches so hanging wisteria/moss/aerial roots
+                    // NEVER attach to ground surface roots!
+                    let canopy_branches: Vec<&Spine> = branch_spines
+                        .iter()
+                        .filter(|b| {
+                            let y0 = b.nodes.first().map(|n| n.pos.y).unwrap_or(0.0);
+                            let y1 = b.nodes.last().map(|n| n.pos.y).unwrap_or(0.0);
+                            y0 > canopy_max_y * 0.28 && y1 > canopy_max_y * 0.36
+                        })
+                        .collect();
+                    let origin = if !canopy_branches.is_empty() {
+                        let host = canopy_branches[c % canopy_branches.len()];
                         let t = rng.range(s_min, s_max);
                         let an = host.sample(t);
                         an.pos - Vec3::Y * (an.radius + hug_off * 0.5)
-                    } else if !trunk_spines.is_empty() && trunk_spines[0].nodes.last().map(|n| n.pos.y).unwrap_or(0.0) > 0.6 {
+                    } else if !standalone_curtain && !trunk_spines.is_empty() {
                         let host = &trunk_spines[c % trunk_spines.len()];
                         let t = rng.range(s_min.max(0.45), s_max);
                         let an = host.sample(t);
                         let ang = (c as f32 / vine.count.max(1) as f32) * TAU + rng.signed() * 0.35;
                         an.pos + Vec3::new(ang.cos(), 0.0, ang.sin()) * (an.radius + 0.22 + rng.f32() * 0.45)
                     } else {
-                        // Standalone hanging planter / pergola cascade
-                        let ang = (c as f32 / vine.count.max(1) as f32) * TAU + rng.signed() * 0.25;
-                        let rad = 0.26 + rng.f32() * 0.52;
-                        let top_y = (vine.length_m + 0.35).clamp(1.2, 4.5);
-                        Vec3::new(ang.cos() * rad, top_y + rng.signed() * 0.12, ang.sin() * rad)
+                        // Anchored along full width & front/back depth of the horizontal pergola timber beam!
+                        let frac = if vine.count > 1 { c as f32 / (vine.count - 1) as f32 } else { 0.5 };
+                        let x = (-pergola_half_w * 0.94 + frac * pergola_half_w * 1.88 + rng.signed() * 0.06)
+                            .clamp(-pergola_half_w, pergola_half_w);
+                        let z = rng.signed() * 0.11;
+                        Vec3::new(x, pergola_y + rng.signed() * 0.03, z)
                     };
-                    let max_drop = (origin.y - 0.08).max(0.25);
-                    let strand_len = (vine.length_m * rng.range(0.52, 1.12)).min(max_drop);
+                    let max_drop = (origin.y - 0.06).max(0.25);
+                    // Strongly staggered lengths so curtains look lush & natural, not trimmed bars
+                    let strand_len = (vine.length_m * rng.range(0.42, 1.16)).min(max_drop);
                     let sway_ang = rng.f32() * TAU;
                     let sway_dir = Vec3::new(sway_ang.cos(), 0.0, sway_ang.sin());
                     let sway_perp = Vec3::new(-sway_ang.sin(), 0.0, sway_ang.cos());
-                    let crk = (vine.crinkliness / 100.0) * 0.14;
-                    let sag_drift = vine.sag * 0.22;
+                    let crk = (vine.crinkliness / 100.0) * 0.68;
+                    let sag_drift = vine.sag * 0.34;
                     for i in 0..=v_segs {
                         let u = i as f32 / v_segs as f32;
-                        let wave1 = (u * PI * 2.2 + phase * TAU).sin() * crk * (0.25 + u * 0.75);
-                        let wave2 = (u * PI * 3.5 + phase * 9.0).cos() * crk * 0.55 * u;
+                        let wave1 = (u * PI * 2.6 + phase * TAU).sin() * crk * (0.20 + u * 0.85);
+                        let wave2 = (u * PI * 4.3 + phase * 11.0).cos() * crk * 0.58 * u;
                         let drift = sway_dir * (sag_drift * u * u + wave1) + sway_perp * wave2;
                         let mut p = origin + drift - Vec3::Y * (u * strand_len);
                         if !sc.obstacles.is_empty() {
                             p += obstacle_repel(p, &sc.obstacles) * 0.15;
                         }
-                        let out_h = Vec3::new(p.x, 0.0, p.z).normalize_or(sway_dir);
+                        let out_h = if standalone_curtain {
+                            Vec3::new(sway_dir.x * 0.35, 0.0, if c % 2 == 0 { 0.92 } else { -0.92 }).normalize_or(Vec3::Z)
+                        } else {
+                            Vec3::new(p.x, 0.0, p.z).normalize_or(sway_dir)
+                        };
                         pts.push(p);
                         out_dirs.push(out_h);
                     }
@@ -1294,16 +1524,30 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 VineMode::CatenaryBridge => {
                     let (a_pos, b_pos) = if branch_spines.len() >= 2 {
                         let i_a = c % branch_spines.len();
-                        let i_b = (i_a + 1 + rng.usize_range((branch_spines.len() - 1).max(1))) % branch_spines.len();
                         let an_a = branch_spines[i_a].sample(rng.range(s_min, s_max));
-                        let an_b = branch_spines[i_b].sample(rng.range(s_min, s_max));
+                        // Choose a far-apart opposing branch across the canopy so sweeping liana arcs drop visibly!
+                        let mut best_b = (i_a + 1) % branch_spines.len();
+                        let mut best_d2 = -1.0f32;
+                        for cand in 0..branch_spines.len() {
+                            if cand == i_a {
+                                continue;
+                            }
+                            let p_c = branch_spines[cand].sample(0.55).pos;
+                            let dx = p_c.x - an_a.pos.x;
+                            let dz = p_c.z - an_a.pos.z;
+                            let d2 = dx * dx + dz * dz + rng.f32() * 1.5;
+                            if d2 > best_d2 {
+                                best_d2 = d2;
+                                best_b = cand;
+                            }
+                        }
+                        let an_b = branch_spines[best_b].sample(rng.range(s_min, s_max));
                         (an_a.pos, an_b.pos)
                     } else if !trunk_spines.is_empty() && !branch_spines.is_empty() {
                         let an_a = trunk_spines[0].sample(rng.range(s_min, s_max));
                         let an_b = branch_spines[c % branch_spines.len()].sample(rng.range(0.35, 0.95));
                         (an_a.pos, an_b.pos)
                     } else {
-                        // Standalone draped festoon arch
                         let ang = (c as f32 / vine.count.max(1) as f32) * TAU;
                         let span = vine.length_m.max(1.2) * 0.5;
                         let h = 1.6 + rng.f32() * 0.9;
@@ -1313,8 +1557,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                         )
                     };
                     let chord = a_pos.distance(b_pos).max(0.2);
-                    let sag_depth = chord * vine.sag.clamp(0.06, 1.35) * rng.range(0.75, 1.25);
-                    let crk = (vine.crinkliness / 100.0) * 0.10 * chord.min(2.5);
+                    let sag_depth = chord * vine.sag.clamp(0.12, 1.45) * rng.range(0.80, 1.25);
+                    let crk = (vine.crinkliness / 100.0) * 0.12 * chord.min(3.0);
                     let side = (b_pos - a_pos).cross(Vec3::Y).normalize_or(Vec3::X);
                     for i in 0..=v_segs {
                         let u = i as f32 / v_segs as f32;
@@ -1324,7 +1568,7 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                         if !sc.obstacles.is_empty() {
                             p += obstacle_repel(p, &sc.obstacles) * 0.2;
                         }
-                        p.y = p.y.max(0.10);
+                        p.y = p.y.max(0.18);
                         pts.push(p);
                         out_dirs.push((side * if c % 2 == 0 { 1.0 } else { -1.0 } + Vec3::Y * 0.35).normalize_or(Vec3::Y));
                     }
@@ -1335,19 +1579,33 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                         .and_then(|s| s.nodes.first())
                         .map(|n| n.pos)
                         .unwrap_or(Vec3::ZERO);
-                    let mut heading = (c as f32 / vine.count.max(1) as f32) * TAU + rng.signed() * 0.45;
-                    let strand_len = vine.length_m.max(0.5) * rng.range(0.62, 1.18);
+                    let mut heading = (c as f32 / vine.count.max(1) as f32) * TAU + rng.signed() * 0.65;
+                    let strand_len = vine.length_m.max(0.5) * rng.range(0.58, 1.18);
                     let step = strand_len / v_segs as f32;
+                    let arch_h = vine.arch_height_m * rng.range(0.48, 1.16);
+                    // Scatter bramble cane origins over a natural basal thicket mound so canes NEVER pinch to one dot!
+                    let orig_r = if arch_h > 0.04 { rng.range(0.06, 0.36) } else { 0.06 + hug_off };
+                    let orig_a = rng.f32() * TAU;
                     let mut cur = Vec3::new(
-                        base_anchor.x + heading.cos() * (0.06 + hug_off),
-                        0.03 + base_rad,
-                        base_anchor.z + heading.sin() * (0.06 + hug_off),
+                        base_anchor.x + orig_a.cos() * orig_r,
+                        0.02 + base_rad,
+                        base_anchor.z + orig_a.sin() * orig_r,
                     );
-                    let crk = (vine.crinkliness / 100.0) * 0.55;
+                    let crk = (vine.crinkliness / 100.0) * 0.95;
                     for i in 0..=v_segs {
                         let u = i as f32 / v_segs as f32;
                         let mut p = cur;
-                        // Climb up and over any obstacle boxes placed in the scene!
+                        // True 3D arching bramble canes whose outer 28% trail horizontally along soil (ZERO spider legs!)
+                        if arch_h > 0.04 {
+                            let arc_u = (u / 0.78).min(1.0);
+                            let arc = (arc_u * PI).sin().max(0.0).powf(0.85) * arch_h;
+                            let trail = if u > 0.72 { 0.09 + (u * 12.0 + phase * 6.0).sin().abs() * 0.03 } else { 0.06 };
+                            let ripple = (u * PI * 2.5 + phase * TAU).sin() * arch_h * 0.10 * (1.0 - u);
+                            p.y = (trail + arc + ripple).max(0.06);
+                        } else {
+                            // Low ground-hugging meandering stolon/pumpkin runner
+                            p.y = (0.014 + base_rad + (u * PI * 3.5 + phase * TAU).sin().abs() * 0.018).max(0.012);
+                        }
                         let mut climb_n = Vec3::Y;
                         for ob in &sc.obstacles {
                             let oc = Vec3::from_array(ob.center);
@@ -1363,10 +1621,10 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                                 p.y = p.y.max(0.03 + blend * (oc.y + oh.y));
                             }
                         }
-                        p.y += (u * PI * 4.0 + phase * TAU).sin().abs() * 0.025 * (1.0 - 0.4 * u);
                         pts.push(p);
                         out_dirs.push(climb_n);
-                        heading += rng.signed() * crk + (u * 5.0 + phase * TAU).sin() * crk * 0.25;
+                        // Organic meandering S-curves (never straight geometric X-spokes!)
+                        heading += rng.signed() * crk * 0.55 + (u * 4.5 + phase * TAU).sin() * crk * 0.42;
                         cur.x += heading.cos() * step;
                         cur.z += heading.sin() * step;
                     }
@@ -1376,7 +1634,6 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
             if pts.len() < 2 {
                 continue;
             }
-            // Convert points into smooth SpineNodes
             let mut snodes: Vec<SpineNode> = Vec::with_capacity(pts.len());
             let mut prev_n = Vec3::X;
             for i in 0..pts.len() {
@@ -1389,8 +1646,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 let (tt, nn, bb) = safe_frame(tang, prev_n);
                 prev_n = nn;
                 let taper = match vine.mode {
-                    VineMode::CatenaryBridge => 0.72 + 0.28 * (1.0 - (t * 2.0 - 1.0).abs()),
-                    _ => 1.0 - 0.72 * t,
+                    VineMode::CatenaryBridge => 0.78 + 0.22 * (1.0 - (t * 2.0 - 1.0).abs()),
+                    _ => 1.0 - 0.70 * t,
                 };
                 let r = (base_rad * taper).max(0.0012);
                 snodes.push(SpineNode {
@@ -1433,11 +1690,11 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
 
             let v_spine = Spine { layer: vi, nodes: snodes, phase };
 
-            // Vine Foliage Cards
+            // Vine Foliage Cards (natural organic phyllotaxis + tapering tip leaves + smooth AO)
             let n_leaves = (vine.leaves_per_vine as f32 * leaf_keep).round() as usize;
             for lk in 0..n_leaves {
                 let frac = (lk as f32 + 0.5) / n_leaves.max(1) as f32;
-                let u = (0.04 + frac * 0.92 + rng.signed() * 0.025).clamp(0.02, 0.98);
+                let u = (0.04 + frac * 0.92 + rng.signed() * 0.045).clamp(0.02, 0.98);
                 let an = v_spine.sample(u);
                 let idx_hint = ((u * (out_dirs.len() - 1) as f32).round() as usize).min(out_dirs.len() - 1);
                 let out_n = out_dirs[idx_hint];
@@ -1446,19 +1703,27 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
 
                 let fwd = match vine.mode {
                     VineMode::HangingCurtain => {
-                        (out_n * 0.55 + lat * (side_sign * 0.52) - Vec3::Y * 0.45).normalize_or(Vec3::NEG_Y)
+                        (out_n * (0.48 + rng.f32() * 0.35) + lat * (side_sign * rng.range(0.35, 0.72)) - Vec3::Y * rng.range(0.28, 0.58)).normalize_or(Vec3::NEG_Y)
                     }
                     VineMode::GroundCreeper => {
-                        (lat * (side_sign * 0.72) + an.tangent * 0.35 + Vec3::Y * 0.45).normalize_or(Vec3::Y)
+                        if vine.arch_height_m > 0.05 {
+                            (lat * (side_sign * 0.68) + an.tangent * 0.25 + Vec3::Y * 0.52).normalize_or(Vec3::Y)
+                        } else {
+                            // Flat outward-facing ground-hugging runner leaves
+                            (lat * (side_sign * 0.85) + an.tangent * rng.range(-0.25, 0.45) + Vec3::Y * 0.16).normalize_or(Vec3::X)
+                        }
                     }
                     _ => {
-                        (out_n * 0.72 + lat * (side_sign * 0.52) + an.tangent * 0.20 + Vec3::Y * 0.15).normalize_or(out_n)
+                        (out_n * 0.76 + lat * (side_sign * 0.52) + an.tangent * 0.18 + Vec3::Y * 0.16).normalize_or(out_n)
                     }
                 };
-                let (_, l_right, l_up) = safe_frame(fwd, out_n);
-                let sz_scale = (0.68 + 0.45 * (1.0 - (u - 0.35).abs()).clamp(0.0, 1.0)) * rng.range(0.82, 1.18);
+                // Align card surface normal (`l_up`) with outward/upward `out_n` so creeper & pumpkin leaves face SKYWARD!
+                let (_, l_up, l_right) = safe_frame(fwd, out_n);
+                // Taper leaves gracefully down toward growing vine tips
+                let tip_taper = if vine.mode == VineMode::HangingCurtain { 1.0 - 0.56 * u } else { 0.88 - 0.32 * u };
+                let sz_scale = tip_taper.max(0.38) * rng.range(0.80, 1.22);
                 let ll = vine.leaf_size_m * sz_scale;
-                let lw = vine.leaf_size_m * 0.88 * sz_scale;
+                let lw = vine.leaf_size_m * 0.90 * sz_scale;
                 let jitter = 1.0 + rng.signed() * 0.14;
                 let mut lcol = [
                     (vine.leaf_color[0] * jitter).clamp(0.0, 1.0),
@@ -1472,9 +1737,17 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                         lcol[ch] += (warm[ch] - lcol[ch]) * au;
                     }
                 }
-                let smooth_n = (out_n * 0.65 + Vec3::Y * 0.35).normalize_or(Vec3::Y);
+                let smooth_n = (out_n * 0.55 + Vec3::Y * 0.45).normalize_or(Vec3::Y);
+                let v_ao = (0.58 + 0.42 * (1.0 - (u - 0.5).abs())).clamp(0.50, 1.0);
+                // Raise huge Cucurbita pumpkin umbrella leaves onto upright ~20cm petioles!
+                let is_pumpkin_leaf = vine.leaf_texture.diffuse.as_deref().map(|s| s.contains("pumpkin_lobed")).unwrap_or(false);
+                let leaf_pos = if is_pumpkin_leaf {
+                    an.pos + Vec3::Y * rng.range(0.14, 0.28) + lat * (side_sign * 0.12)
+                } else {
+                    an.pos + out_n * (an.radius * 0.85)
+                };
                 emit_simple_leaf_card(
-                    an.pos + out_n * (an.radius * 0.85),
+                    leaf_pos,
                     fwd,
                     l_right,
                     l_up,
@@ -1484,7 +1757,8 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                     16.0_f32.to_radians(),
                     lcol,
                     smooth_n,
-                    0.50,
+                    0.65,
+                    v_ao,
                     phase,
                     wind_w,
                     (wind_w * 1.15).clamp(0.0, 1.0),
@@ -1494,64 +1768,39 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 stats.actual_leaves += 1;
             }
 
-            // Vine Flowers (3D Corollas or Textured Flower Raceme Cards)
-            let n_flw = (vine.flowers_per_vine as f32 * leaf_keep).round() as usize;
-            let vine_flw_3d = vine.flower_style != FlowerStyle::Card;
-            for fk in 0..n_flw {
-                let frac = (fk as f32 + 0.5) / n_flw.max(1) as f32;
-                let u = (0.10 + frac * 0.85 + rng.signed() * 0.03).clamp(0.05, 0.97);
-                let an = v_spine.sample(u);
-                let idx_hint = ((u * (out_dirs.len() - 1) as f32).round() as usize).min(out_dirs.len() - 1);
-                let out_n = out_dirs[idx_hint];
-                let jitter = 1.0 + rng.signed() * 0.10;
+            // Vine Flowers: 1 lush 3-fin curved Wisteria chandelier per hanging strand, OR 3D / card blooms!
+            if is_wisteria_card_drape && vine.flowers_per_vine > 0 {
+                // Single lush 3-fin 120-degree crossed chandelier raceme draping down the full strand (~36 tris total!)
+                let top_an = v_spine.sample(0.04);
+                let bot_an = v_spine.sample(0.98);
+                let drop_v = bot_an.pos - top_an.pos;
+                let drop_len = drop_v.length().max(0.35);
+                let drop_dir = drop_v / drop_len;
+                let w_width = (vine.flower_size_m * rng.range(0.85, 1.25)).clamp(0.14, 0.58);
+                let jitter = 1.0 + rng.signed() * 0.08;
                 let fcol = [
                     (vine.flower_color[0] * jitter).clamp(0.0, 1.0),
                     (vine.flower_color[1] * jitter).clamp(0.0, 1.0),
                     (vine.flower_color[2] * jitter).clamp(0.0, 1.0),
                 ];
-                let fsize = vine.flower_size_m * rng.range(0.78, 1.18) * (1.0 - 0.28 * u);
-                let forigin = an.pos + out_n * (an.radius + 0.015);
-                if vine_flw_3d {
-                    let axis = match vine.flower_style {
-                        FlowerStyle::Wisteria => Vec3::NEG_Y,
-                        FlowerStyle::Bell => (out_n * 0.45 - Vec3::Y * 0.85).normalize_or(Vec3::NEG_Y),
-                        _ => (out_n * 0.72 + Vec3::Y * 0.55).normalize_or(Vec3::Y),
-                    };
-                    let (b_up, b_right, b_fwd) = safe_frame(axis, an.normal);
-                    emit_flower_3d(
-                        forigin,
-                        b_up,
-                        b_right,
-                        b_fwd,
-                        fsize,
-                        vine.flower_style,
-                        7,
-                        fcol,
-                        [0.98, 0.78, 0.16],
-                        out_n,
-                        0.32,
-                        phase,
-                        wind_w,
-                        (wind_w * 1.1).clamp(0.0, 1.0),
-                        &mut rng,
-                        &mut vflw_verts,
-                        &mut vflw_idxs,
-                    );
-                } else if vine.flower_texture.diffuse.is_some() {
-                    let fwd = (out_n * 0.6 - Vec3::Y * 0.7).normalize_or(Vec3::NEG_Y);
-                    let (_, f_r, f_u) = safe_frame(fwd, out_n);
+                let base_ang = rng.f32() * TAU;
+                for fin in 0..3 {
+                    let fa = base_ang + fin as f32 * (PI / 3.0);
+                    let f_right = Vec3::new(fa.cos(), 0.0, fa.sin());
+                    let f_up = drop_dir.cross(f_right).normalize_or(Vec3::X);
                     emit_simple_leaf_card(
-                        forigin,
-                        fwd,
-                        f_r,
-                        f_u,
-                        fsize * 1.4,
-                        fsize,
-                        14.0_f32.to_radians(),
-                        12.0_f32.to_radians(),
+                        top_an.pos,
+                        drop_dir,
+                        f_right,
+                        f_up,
+                        drop_len,
+                        w_width,
+                        6.0_f32.to_radians(),
+                        8.0_f32.to_radians(),
                         fcol,
-                        out_n,
-                        0.45,
+                        (f_up * 0.4 + Vec3::Y * 0.6).normalize(),
+                        0.72,
+                        0.92,
                         phase,
                         wind_w,
                         (wind_w * 1.15).clamp(0.0, 1.0),
@@ -1560,7 +1809,82 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                     );
                 }
                 stats.actual_leaves += 1;
+            } else {
+                let n_flw = (vine.flowers_per_vine as f32 * leaf_keep).round() as usize;
+                let vine_flw_3d = vine.flower_style != FlowerStyle::Card;
+                for fk in 0..n_flw {
+                    let frac = (fk as f32 + 0.5) / n_flw.max(1) as f32;
+                    let u = if vine.arch_height_m > 0.05 {
+                        // Cluster wild blossoms near the sunlit upper arch peaks of bramble canes
+                        (0.24 + frac * 0.54 + rng.signed() * 0.05).clamp(0.18, 0.84)
+                    } else {
+                        (0.10 + frac * 0.85 + rng.signed() * 0.03).clamp(0.05, 0.97)
+                    };
+                    let an = v_spine.sample(u);
+                    let idx_hint = ((u * (out_dirs.len() - 1) as f32).round() as usize).min(out_dirs.len() - 1);
+                    let out_n = out_dirs[idx_hint];
+                    let jitter = 1.0 + rng.signed() * 0.10;
+                    let fcol = [
+                        (vine.flower_color[0] * jitter).clamp(0.0, 1.0),
+                        (vine.flower_color[1] * jitter).clamp(0.0, 1.0),
+                        (vine.flower_color[2] * jitter).clamp(0.0, 1.0),
+                    ];
+                    let fsize = vine.flower_size_m * rng.range(0.80, 1.18) * (1.0 - 0.22 * u);
+                    let forigin = an.pos + out_n * (an.radius + 0.018);
+                    if vine_flw_3d {
+                        let axis = match vine.flower_style {
+                            FlowerStyle::Wisteria => Vec3::NEG_Y,
+                            FlowerStyle::Bell => (out_n * 0.45 - Vec3::Y * 0.85).normalize_or(Vec3::NEG_Y),
+                            _ => (out_n * 0.55 + Vec3::Y * 0.72).normalize_or(Vec3::Y),
+                        };
+                        let (b_up, b_right, b_fwd) = safe_frame(axis, an.normal);
+                        emit_flower_3d(
+                            forigin,
+                            b_up,
+                            b_right,
+                            b_fwd,
+                            fsize,
+                            vine.flower_style,
+                            6,
+                            fcol,
+                            [0.98, 0.78, 0.16],
+                            out_n,
+                            0.25,
+                            0.90,
+                            phase,
+                            wind_w,
+                            (wind_w * 1.1).clamp(0.0, 1.0),
+                            &mut rng,
+                            &mut vflw_verts,
+                            &mut vflw_idxs,
+                        );
+                    } else if vine.flower_texture.diffuse.is_some() {
+                        let fwd = (out_n * 0.5 - Vec3::Y * 0.8).normalize_or(Vec3::NEG_Y);
+                        let (_, f_r, f_u) = safe_frame(fwd, out_n);
+                        emit_simple_leaf_card(
+                            forigin,
+                            fwd,
+                            f_r,
+                            f_u,
+                            fsize * 1.5,
+                            fsize,
+                            12.0_f32.to_radians(),
+                            10.0_f32.to_radians(),
+                            fcol,
+                            (out_n * 0.5 + Vec3::Y * 0.5).normalize(),
+                            0.60,
+                            0.90,
+                            phase,
+                            wind_w,
+                            (wind_w * 1.15).clamp(0.0, 1.0),
+                            &mut vflw_verts,
+                            &mut vflw_idxs,
+                        );
+                    }
+                    stats.actual_leaves += 1;
+                }
             }
+            vine_spines.push(v_spine);
             stats.actual_branches += 1;
         }
 
@@ -1604,6 +1928,12 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
         }
         if !vflw_idxs.is_empty() {
             let vine_flw_3d = vine.flower_style != FlowerStyle::Card;
+            let use_petal_pbr = vine_flw_3d && vine.flower_style != FlowerStyle::LavenderSpike;
+            let petal_tex = if use_petal_pbr {
+                Some(crate::presets::proc_tex_set("proc://flower/petal_soft"))
+            } else {
+                None
+            };
             stats.leaf_triangles += vflw_idxs.len() / 3;
             submeshes.push(SubMesh {
                 name: format!("{} (Blooms)", vine.name),
@@ -1612,11 +1942,27 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 vertices: vflw_verts,
                 indices: vflw_idxs,
                 base_color: if vine_flw_3d { [1.0, 1.0, 1.0] } else { vine.flower_color },
-                texture_diffuse: if vine_flw_3d { None } else { vine.flower_texture.diffuse.clone() },
-                texture_normal: if vine_flw_3d { None } else { vine.flower_texture.normal.clone() },
-                texture_roughness: if vine_flw_3d { None } else { vine.flower_texture.roughness.clone() },
-                texture_translucency: if vine_flw_3d { None } else { vine.flower_texture.translucency.clone() },
-                alpha_test: !vine_flw_3d,
+                texture_diffuse: if vine_flw_3d {
+                    petal_tex.as_ref().and_then(|t| t.diffuse.clone())
+                } else {
+                    vine.flower_texture.diffuse.clone()
+                },
+                texture_normal: if vine_flw_3d {
+                    petal_tex.as_ref().and_then(|t| t.normal.clone())
+                } else {
+                    vine.flower_texture.normal.clone()
+                },
+                texture_roughness: if vine_flw_3d {
+                    petal_tex.as_ref().and_then(|t| t.roughness.clone())
+                } else {
+                    vine.flower_texture.roughness.clone()
+                },
+                texture_translucency: if vine_flw_3d {
+                    petal_tex.as_ref().and_then(|t| t.translucency.clone())
+                } else {
+                    vine.flower_texture.translucency.clone()
+                },
+                alpha_test: if vine_flw_3d { use_petal_pbr } else { true },
                 double_sided: true,
                 uv2: Vec::new(),
                 bent_normals: Vec::new(),
@@ -1635,7 +1981,15 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
         let host_spines: Vec<&Spine> = match mg.attachment {
             AttachmentTarget::Trunk => trunk_spines.iter().collect(),
             AttachmentTarget::Branch => {
-                if branch_spines.is_empty() { trunk_spines.iter().collect() } else { branch_spines.iter().collect() }
+                if mg.primitive == PrimitiveType::Pumpkin && !vine_spines.is_empty() {
+                    vine_spines.iter().collect()
+                } else if !branch_spines.is_empty() {
+                    branch_spines.iter().collect()
+                } else if !vine_spines.is_empty() {
+                    vine_spines.iter().collect()
+                } else {
+                    trunk_spines.iter().collect()
+                }
             }
             AttachmentTarget::Branchlet => {
                 if branchlet_spines.is_empty() { branch_spines.iter().collect() } else { branchlet_spines.iter().collect() }
@@ -1655,34 +2009,84 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
         let pmin = (mg.position_min.min(mg.position_max) / 100.0).clamp(0.0, 1.0);
         let pmax = (mg.position_max.max(mg.position_min) / 100.0).clamp(0.0, 1.0);
 
+        let is_botanical_prim = matches!(
+            mg.primitive,
+            PrimitiveType::Pumpkin
+                | PrimitiveType::Tomato
+                | PrimitiveType::CornEar
+                | PrimitiveType::BellPepper
+                | PrimitiveType::Strawberry
+                | PrimitiveType::CabbageHead
+                | PrimitiveType::AloeRosette
+                | PrimitiveType::CarrotRoot
+        );
         for k in 0..mg.count as usize {
             let host = host_spines[k % host_spines.len()];
-            let anchor = host.sample(rng.range(pmin, pmax));
-            let s = (mg.scale / 100.0) * (g.global_tree_scale / 1000.0) * 0.25;
+            let t_pos = if mg.position_mode == PositionMode::Step && mg.count > 1 {
+                pmin + (pmax - pmin) * (k as f32 / (mg.count - 1) as f32)
+            } else {
+                rng.range(pmin, pmax)
+            };
+            let anchor = host.sample(t_pos);
+            let s = (mg.scale / 100.0) * (g.global_tree_scale / 1000.0) * 0.25 * rng.range(0.86, 1.14);
             let scale_v = Vec3::new(
                 s * (mg.size_xyz[0] / 25.0),
                 s * (mg.size_xyz[1] / 25.0),
                 s * (mg.size_xyz[2] / 25.0),
             );
-            let rot = Quat::from_euler(
-                EulerRot::YXZ,
-                (mg.yaw + rng.signed() * 180.0).to_radians(),
-                mg.pitch.to_radians(),
-                mg.roll.to_radians(),
-            );
-            let pos = anchor.pos
+            let yaw_rad = (mg.yaw + rng.signed() * 180.0).to_radians();
+            let rot = if mg.primitive == PrimitiveType::CornEar {
+                Quat::from_rotation_y(yaw_rad) * Quat::from_rotation_x(32.0_f32.to_radians())
+            } else {
+                Quat::from_euler(
+                    EulerRot::YXZ,
+                    yaw_rad,
+                    mg.pitch.to_radians(),
+                    mg.roll.to_radians(),
+                )
+            };
+            let mut pos = anchor.pos
                 + Vec3::new(mg.offset_xyz[0], mg.offset_xyz[1], mg.offset_xyz[2]) * unit_m;
+            if mg.primitive == PrimitiveType::CornEar {
+                let out_r = Vec3::new(yaw_rad.sin(), 0.0, yaw_rad.cos());
+                pos += out_r * (anchor.radius + scale_v.x * 0.28);
+            } else if mg.primitive == PrimitiveType::Pumpkin {
+                // Rest pumpkins right beside the vine on soil so runners curve cleanly past each fruit
+                pos += Vec3::new(yaw_rad.cos(), 0.0, yaw_rad.sin()) * (scale_v.x * 0.42);
+                pos.y = 0.0;
+            } else if matches!(mg.primitive, PrimitiveType::CabbageHead | PrimitiveType::AloeRosette) {
+                pos.y = 0.0;
+            } else if mg.primitive == PrimitiveType::CarrotRoot {
+                // Sink carrot taproot 85% underground so ONLY the rounded orange shoulder + green crown peek above soil!
+                pos.y = -scale_v.y * 0.08;
+            } else if mg.primitive == PrimitiveType::Tomato || mg.primitive == PrimitiveType::Strawberry {
+                // Hang fruit naturally below the shoot/pedicel in realistic gravity-drooping clusters!
+                let out_r = Vec3::new(yaw_rad.sin() * 0.55, -0.82, yaw_rad.cos() * 0.55).normalize();
+                pos += out_r * (anchor.radius + scale_v.y * 0.72);
+                pos.y = pos.y.max(scale_v.y * 0.48);
+            }
 
             let base_idx = verts.len() as u32;
             for pv in &proto_v {
                 let wp = pos + rot * (Vec3::from_array(pv.pos) * scale_v);
                 let wn = (rot * Vec3::from_array(pv.normal)).normalize_or(Vec3::Y);
+                let col = if is_botanical_prim {
+                    // Preserve baked multi-part botanical colors (e.g. green calyx/stem + orange/red fruit)
+                    pv.color
+                } else {
+                    [
+                        pv.color[0] * mg.tint_color[0],
+                        pv.color[1] * mg.tint_color[1],
+                        pv.color[2] * mg.tint_color[2],
+                        1.0,
+                    ]
+                };
                 verts.push(Vertex {
                     pos: wp.to_array(),
                     normal: wn.to_array(),
                     uv: pv.uv,
-                    color: [mg.tint_color[0], mg.tint_color[1], mg.tint_color[2], 1.0],
-                    wind: [host.phase, mg.wind_strength / 100.0, mg.flutter_strength / 100.0, 1.0],
+                    color: col,
+                    wind: [host.phase, mg.wind_strength / 100.0, mg.flutter_strength / 100.0, pv.wind[3]],
                 });
             }
             for &pi in &proto_i {
@@ -2257,13 +2661,21 @@ fn emit_tube_mesh(
             let p = node.pos + (node.normal * (ca * rad) + node.binormal * (sa * rad * flat_scale));
             let v_coord = cum_len * scale_v * 1.2 + scroll_v;
             let u_coord = u * scale_u + scroll_u;
+            // Analytical botanical AO: ground-contact shadow near y=0 + branch collar crease shading at t=0
+            let ground_ao = (0.56 + 0.44 * (p.y / 0.55).clamp(0.0, 1.0)).clamp(0.54, 1.0);
+            let collar_ao = if wind_weight > 0.30 {
+                (0.64 + 0.36 * (node.t / 0.14).clamp(0.0, 1.0)).clamp(0.62, 1.0)
+            } else {
+                1.0
+            };
+            let tube_ao = (ground_ao * collar_ao).clamp(0.45, 1.0);
 
             verts.push(Vertex {
                 pos: p.to_array(),
                 normal: local_n.to_array(),
                 uv: [u_coord, v_coord],
                 color: [bark_color[0], bark_color[1], bark_color[2], 1.0],
-                wind: [phase, node.t * wind_weight, 0.0, 1.0],
+                wind: [phase, node.t * wind_weight, 0.0, tube_ao],
             });
         }
     }
@@ -2312,6 +2724,7 @@ fn emit_leaf_card(
     tint: [f32; 3],
     smooth_normal: Vec3,
     smooth_weight: f32,
+    ao: f32,
     phase: f32,
     frame_x: f32,
     frame_y: f32,
@@ -2368,7 +2781,7 @@ fn emit_leaf_card(
                     phase,
                     leaf.wind_strength / 100.0,
                     (v * leaf.flutter_strength / 100.0).clamp(0.0, 1.0),
-                    1.0,
+                    (ao * (0.86 + 0.14 * v)).clamp(0.32, 1.0),
                 ],
             });
         }
@@ -2400,6 +2813,7 @@ fn emit_simple_leaf_card(
     tint: [f32; 3],
     smooth_normal: Vec3,
     smooth_weight: f32,
+    ao: f32,
     phase: f32,
     wind_w: f32,
     flutter_w: f32,
@@ -2425,7 +2839,7 @@ fn emit_simple_leaf_card(
                 normal: n.to_array(),
                 uv: [u, 1.0 - v],
                 color: [tint[0], tint[1], tint[2], 1.0],
-                wind: [phase, wind_w, (v * flutter_w).clamp(0.0, 1.0), 1.0],
+                wind: [phase, wind_w, (v * flutter_w).clamp(0.0, 1.0), (ao * (0.86 + 0.14 * v)).clamp(0.35, 1.0)],
             });
         }
     }
@@ -2455,8 +2869,8 @@ fn scale_rgb(c: [f32; 3], k: f32) -> [f32; 3] {
     [(c[0] * k).clamp(0.0, 1.0), (c[1] * k).clamp(0.0, 1.0), (c[2] * k).clamp(0.0, 1.0)]
 }
 
-/// Sculpted 3D botanical petal blade with ovate width profile, cross-cupping, longitudinal arch/recurve,
-/// and natural base-to-tip vertex color gradient.
+/// Sculpted 3D botanical petal blade with smooth rounded obovate profile, cosine cross-cupping,
+/// longitudinal arch/recurve, analytical throat-to-tip AO, and silky `petal_soft` UV mapping.
 #[allow(clippy::too_many_arguments)]
 fn emit_petal_blade(
     origin: Vec3,
@@ -2472,6 +2886,7 @@ fn emit_petal_blade(
     tip_col: [f32; 3],
     smooth_n: Vec3,
     smooth_w: f32,
+    base_ao: f32,
     phase: f32,
     wind_w: f32,
     flutter_w: f32,
@@ -2482,31 +2897,33 @@ fn emit_petal_blade(
     let seg_v = seg_v.max(2);
     for iv in 0..=seg_v {
         let v = iv as f32 / seg_v as f32;
-        // Soft rounded botanical petal silhouette: narrow claw, plump rounded belly, velvety apex
+        // Keep top quad wide (0.94) so `petal_soft` alpha mask carves smooth rounded tips (ZERO origami beaks!)
         let w_prof = if iv == 0 {
-            0.22
+            0.48
         } else if iv == seg_v {
-            0.26
+            0.94
         } else {
-            ((v * PI).sin().powf(0.42)).max(0.28)
+            (0.84 + 0.16 * (v * PI).sin().max(0.0).powf(0.55)).clamp(0.65, 1.0)
         };
-        let arch = v * (1.0 - v) * len * 0.24 - v * v * v * len * recurve;
-        let col = lerp_rgb(base_col, tip_col, v.powf(0.75));
+        let arch = v * (1.0 - v) * len * 0.22 - v * v * v * len * recurve;
+        let col = lerp_rgb(base_col, tip_col, v.powf(0.70));
+        let v_ao = (base_ao + (1.0 - base_ao) * v.powf(0.75)).clamp(0.32, 1.0);
         for iu in 0..=2usize {
             let u = iu as f32 * 0.5;
             let cx = (u - 0.5) * 2.0; // -1, 0, +1
             let x_off = cx * (wid * 0.5) * w_prof;
-            let cup_z = (cx * cx) * wid * cup * w_prof;
+            // Smooth cosine cupping cradles petal margins softly toward +up_dir
+            let cup_z = (1.0 - (cx * PI * 0.5).cos()) * wid * cup * w_prof * 0.62;
             let p = origin + along_dir * (v * len) + side_dir * x_off + up_dir * (arch + cup_z);
-            let local_n = (up_dir - side_dir * (cx * cup * 1.4) + along_dir * (v * recurve * 0.6))
+            let local_n = (up_dir - side_dir * (cx * cup * 0.95) + along_dir * (v * recurve * 0.55))
                 .normalize_or(up_dir);
             let n = local_n.lerp(smooth_n, smooth_w).normalize_or(local_n);
             verts.push(Vertex {
                 pos: p.to_array(),
                 normal: n.to_array(),
-                uv: [u, v],
+                uv: [u, 1.0 - v],
                 color: [col[0], col[1], col[2], 1.0],
-                wind: [phase, wind_w, (v * flutter_w).clamp(0.0, 1.0), 1.0],
+                wind: [phase, wind_w, (v * flutter_w).clamp(0.0, 1.0), v_ao],
             });
         }
     }
@@ -2514,13 +2931,14 @@ fn emit_petal_blade(
         let r0 = base_v + iv * 3;
         let r1 = r0 + 3;
         idxs.extend_from_slice(&[
-            r0, r0 + 1, r1 + 1, r0, r1 + 1, r1,
-            r0 + 1, r0 + 2, r1 + 2, r0 + 1, r1 + 2, r1 + 1,
+            r0, r1 + 1, r0 + 1, r0, r1, r1 + 1,
+            r0 + 1, r1 + 2, r0 + 2, r0 + 1, r1 + 1, r1 + 2,
         ]);
     }
 }
 
-/// Domed 3D stamen/seed cushion used at the heart of Daisies, Sunflowers, Roses, and Lotuses.
+/// Domed 3D stamen/seed cushion used at the heart of Daisies, Sunflowers, Roses, Poppies, and Lotuses.
+/// UVs are mapped inside the opaque center `[0.38..0.62]` of `petal_soft` so discs never alpha-discard.
 #[allow(clippy::too_many_arguments)]
 fn emit_flower_disc(
     center: Vec3,
@@ -2532,6 +2950,7 @@ fn emit_flower_disc(
     sides: usize,
     center_col: [f32; 3],
     rim_col: [f32; 3],
+    ao: f32,
     phase: f32,
     wind_w: f32,
     flutter_w: f32,
@@ -2545,7 +2964,7 @@ fn emit_flower_disc(
         normal: up.to_array(),
         uv: [0.5, 0.5],
         color: [center_col[0], center_col[1], center_col[2], 1.0],
-        wind: [phase, wind_w, flutter_w * 0.35, 1.0],
+        wind: [phase, wind_w, flutter_w * 0.35, ao],
     });
     let ring0 = verts.len() as u32;
     for i in 0..sides {
@@ -2556,9 +2975,9 @@ fn emit_flower_disc(
         verts.push(Vertex {
             pos: p.to_array(),
             normal: n.to_array(),
-            uv: [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()],
+            uv: [0.5 + 0.12 * a.cos(), 0.5 + 0.12 * a.sin()],
             color: [rim_col[0], rim_col[1], rim_col[2], 1.0],
-            wind: [phase, wind_w, flutter_w * 0.45, 1.0],
+            wind: [phase, wind_w, flutter_w * 0.45, (ao * 0.84).clamp(0.35, 1.0)],
         });
     }
     for i in 0..sides as u32 {
@@ -2567,7 +2986,7 @@ fn emit_flower_disc(
     }
 }
 
-/// Small green sepal calyx cup underneath 3D blooms.
+/// Small green sepal calyx cup underneath 3D blooms (UVs mapped inside opaque center `[0.42..0.58]`).
 #[allow(clippy::too_many_arguments)]
 fn emit_calyx_cup(
     origin: Vec3,
@@ -2582,15 +3001,15 @@ fn emit_calyx_cup(
     idxs: &mut Vec<u32>,
 ) {
     let sides = 5usize;
-    let base_col = [0.22, 0.44, 0.18];
-    let tip_col = [0.30, 0.54, 0.22];
+    let base_col = [0.20, 0.42, 0.16];
+    let tip_col = [0.28, 0.52, 0.20];
     let bot_idx = verts.len() as u32;
     verts.push(Vertex {
         pos: (origin - up * depth).to_array(),
         normal: (-up).to_array(),
-        uv: [0.5, 0.0],
+        uv: [0.5, 0.5],
         color: [base_col[0], base_col[1], base_col[2], 1.0],
-        wind: [phase, wind_w, 0.1, 1.0],
+        wind: [phase, wind_w, 0.1, 0.58],
     });
     let ring = verts.len() as u32;
     for i in 0..sides {
@@ -2601,9 +3020,9 @@ fn emit_calyx_cup(
         verts.push(Vertex {
             pos: p.to_array(),
             normal: n.to_array(),
-            uv: [i as f32 / sides as f32, 1.0],
+            uv: [0.5 + 0.08 * a.cos(), 0.5 + 0.08 * a.sin()],
             color: [tip_col[0], tip_col[1], tip_col[2], 1.0],
-            wind: [phase, wind_w, 0.2, 1.0],
+            wind: [phase, wind_w, 0.2, 0.72],
         });
     }
     for i in 0..sides as u32 {
@@ -2612,8 +3031,9 @@ fn emit_calyx_cup(
     }
 }
 
-/// True 3D multi-petal botanical flower corolla generator supporting 9 sculpted species styles:
-/// Rose, Lily, Daisy, Lotus, Sunflower, Hydrangea, Tulip, Wisteria, and Bell.
+/// True 3D multi-petal botanical flower corolla generator supporting 13 sculpted species styles:
+/// Rose, Lily, Daisy, Lotus, Sunflower, Hydrangea, Tulip, Wisteria, Bell, Poppy, Orchid, LavenderSpike, and Peony.
+/// Note: `p_up = p_along.cross(tang)` ensures `dot(p_up, up) > 0` so cupping cradles INWARD and recurve arches OUTWARD!
 #[allow(clippy::too_many_arguments)]
 fn emit_flower_3d(
     origin: Vec3,
@@ -2627,6 +3047,7 @@ fn emit_flower_3d(
     core_color: [f32; 3],
     smooth_n: Vec3,
     smooth_w: f32,
+    base_ao: f32,
     phase: f32,
     wind_w: f32,
     flutter_w: f32,
@@ -2634,41 +3055,73 @@ fn emit_flower_3d(
     verts: &mut Vec<Vertex>,
     idxs: &mut Vec<u32>,
 ) {
-    // Interpret `size` as overall bloom diameter so 3D corollas match leaf card scale naturally
-    let s = (size * 0.56).clamp(0.022, 0.85);
+    let s = (size * 0.54).clamp(0.020, 0.75);
     let rot0 = rng.f32() * TAU;
-    let deep_col = scale_rgb(petal_color, 0.70);
-    let bright_col = lerp_rgb(petal_color, [1.0, 0.98, 0.96], 0.26);
+    let deep_col = scale_rgb(petal_color, 0.66);
+    let bright_col = lerp_rgb(petal_color, [1.0, 0.98, 0.96], 0.24);
 
     match style {
         FlowerStyle::Card => {}
         FlowerStyle::Rose => {
-            emit_calyx_cup(origin, up, right, fwd, s * 0.28, s * 0.22, phase, wind_w, verts, idxs);
+            // Deeply-cupped imbricate spiral garden rose with broad rounded reflexed outer petals & velvety inner heart!
+            emit_calyx_cup(origin, up, right, fwd, s * 0.28, s * 0.24, phase, wind_w, verts, idxs);
+            let inner_dark = scale_rgb(petal_color, 0.34);
             emit_flower_disc(
-                origin + up * (s * 0.08), up, right, fwd, s * 0.14, s * 0.12, 6,
-                core_color, deep_col, phase, wind_w, flutter_w, verts, idxs,
+                origin + up * (s * 0.10), up, right, fwd, s * 0.14, s * 0.10, 6,
+                inner_dark, deep_col, base_ao * 0.45, phase, wind_w, flutter_w, verts, idxs,
             );
-            let outer_n = petal_count.clamp(5, 14) as usize;
-            let tiers: [(usize, f32, f32, f32, f32, f32, f32); 3] = [
-                // (count, elev_rad, len_mul, wid_mul, cup, recurve, y_off)
-                (4, 1.18, 0.44, 0.42, 0.48, -0.05, 0.06),
-                ((outer_n * 2 / 3).max(5), 0.78, 0.64, 0.52, 0.36, 0.06, 0.04),
-                (outer_n, 0.36, 0.80, 0.56, 0.24, 0.22, 0.01),
+            let tiers: [(usize, f32, f32, f32, f32, f32, f32, f32); 4] = [
+                // (count, elev_rad, len_mul, wid_mul, cup, recurve, y_off, ao_mul)
+                (4, 1.40, 0.48, 0.62, 0.70, -0.30, 0.11, 0.44),
+                (5, 1.15, 0.64, 0.72, 0.56, -0.16, 0.08, 0.60),
+                (6, 0.86, 0.80, 0.80, 0.40, 0.02, 0.05, 0.78),
+                (7, 0.54, 0.90, 0.84, 0.26, 0.16, 0.02, 0.96),
             ];
-            for (ti, &(cnt, elev, lm, wm, cup, rec, yoff)) in tiers.iter().enumerate() {
-                let tier_base = lerp_rgb(deep_col, petal_color, ti as f32 * 0.25);
-                let tier_tip = lerp_rgb(petal_color, bright_col, 0.35 + ti as f32 * 0.30);
+            for (ti, &(cnt, elev, lm, wm, cup, rec, yoff, aom)) in tiers.iter().enumerate() {
+                let tier_base = lerp_rgb(inner_dark, petal_color, ti as f32 * 0.22);
+                let tier_tip = lerp_rgb(petal_color, bright_col, 0.12 + ti as f32 * 0.14);
                 for k in 0..cnt {
-                    let a = rot0 + ti as f32 * 0.62 + (k as f32 / cnt as f32) * TAU + rng.signed() * 0.08;
+                    let a = rot0 + ti as f32 * 0.72 + (k as f32 / cnt as f32) * TAU + rng.signed() * 0.08;
                     let rad = right * a.cos() + fwd * a.sin();
                     let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
                     let p_along = (rad * elev.cos() + up * elev.sin()).normalize_or(rad);
-                    let p_up = tang.cross(p_along).normalize_or(up);
+                    let p_up = p_along.cross(tang).normalize_or(up);
                     emit_petal_blade(
                         origin + up * (s * yoff) + rad * (s * 0.06),
                         p_along, tang, p_up,
-                        s * lm, s * wm, cup, rec, 2,
-                        tier_base, tier_tip, smooth_n, smooth_w, phase, wind_w, flutter_w, verts, idxs,
+                        s * lm, s * wm, cup, rec, 3,
+                        tier_base, tier_tip, smooth_n, smooth_w, base_ao * aom, phase, wind_w, flutter_w, verts, idxs,
+                    );
+                }
+            }
+        }
+        FlowerStyle::Peony => {
+            // Sumptuous multi-tier ruffled garden Peony globe!
+            emit_calyx_cup(origin, up, right, fwd, s * 0.32, s * 0.20, phase, wind_w, verts, idxs);
+            emit_flower_disc(
+                origin + up * (s * 0.14), up, right, fwd, s * 0.16, s * 0.12, 7,
+                core_color, scale_rgb(core_color, 0.8), base_ao * 0.65, phase, wind_w, flutter_w, verts, idxs,
+            );
+            let tiers: [(usize, f32, f32, f32, f32, f32, f32); 4] = [
+                (6, 1.28, 0.56, 0.56, 0.55, -0.15, 0.56),
+                (7, 0.94, 0.72, 0.66, 0.44, -0.04, 0.70),
+                (8, 0.58, 0.86, 0.72, 0.32, 0.08, 0.84),
+                (9, 0.24, 0.96, 0.76, 0.20, 0.18, 0.98),
+            ];
+            for (ti, &(cnt, elev, lm, wm, cup, rec, aom)) in tiers.iter().enumerate() {
+                let tb = lerp_rgb(deep_col, petal_color, ti as f32 * 0.25);
+                let tt = lerp_rgb(petal_color, bright_col, 0.32 + ti as f32 * 0.22);
+                for k in 0..cnt {
+                    let a = rot0 + ti as f32 * 0.55 + (k as f32 / cnt as f32) * TAU + rng.signed() * 0.12;
+                    let rad = right * a.cos() + fwd * a.sin();
+                    let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
+                    let p_along = (rad * elev.cos() + up * elev.sin()).normalize_or(rad);
+                    let p_up = p_along.cross(tang).normalize_or(up);
+                    emit_petal_blade(
+                        origin + up * (s * (0.08 - ti as f32 * 0.02)) + rad * (s * 0.06),
+                        p_along, tang, p_up,
+                        s * lm, s * wm, cup, rec, 3,
+                        tb, tt, smooth_n, smooth_w, base_ao * aom, phase, wind_w, flutter_w, verts, idxs,
                     );
                 }
             }
@@ -2678,205 +3131,310 @@ fn emit_flower_3d(
             let throat = lerp_rgb(core_color, petal_color, 0.35);
             for whorl in 0..2 {
                 let cnt = 3usize;
-                let elev = if whorl == 0 { 0.72_f32 } else { 0.48_f32 };
+                let elev = if whorl == 0 { 0.82_f32 } else { 0.54_f32 };
                 for k in 0..cnt {
                     let a = rot0 + (k as f32 / cnt as f32) * TAU + whorl as f32 * (PI / 3.0);
                     let rad = right * a.cos() + fwd * a.sin();
                     let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
                     let p_along = (rad * elev.cos() + up * elev.sin()).normalize_or(rad);
-                    let p_up = tang.cross(p_along).normalize_or(up);
+                    let p_up = p_along.cross(tang).normalize_or(up);
                     emit_petal_blade(
                         origin, p_along, tang, p_up,
-                        s * 0.96, s * 0.34, 0.18, 0.42, 3,
-                        throat, bright_col, smooth_n, smooth_w, phase, wind_w, flutter_w, verts, idxs,
+                        s * 1.02, s * 0.40, 0.24, 0.36, 4,
+                        throat, bright_col, smooth_n, smooth_w, base_ao * 0.65, phase, wind_w, flutter_w, verts, idxs,
                     );
                 }
             }
-            // Golden protruding stamens
             emit_flower_disc(
-                origin + up * (s * 0.24), up, right, fwd, s * 0.14, s * 0.22, 6,
-                core_color, scale_rgb(core_color, 0.75), phase, wind_w, flutter_w, verts, idxs,
+                origin + up * (s * 0.22), up, right, fwd, s * 0.13, s * 0.22, 6,
+                core_color, scale_rgb(core_color, 0.75), base_ao * 0.9, phase, wind_w, flutter_w, verts, idxs,
             );
         }
         FlowerStyle::Daisy => {
             emit_calyx_cup(origin, up, right, fwd, s * 0.24, s * 0.12, phase, wind_w, verts, idxs);
             emit_flower_disc(
-                origin + up * (s * 0.02), up, right, fwd, s * 0.28, s * 0.14, 8,
-                core_color, scale_rgb(core_color, 0.80), phase, wind_w, flutter_w, verts, idxs,
+                origin + up * (s * 0.02), up, right, fwd, s * 0.28, s * 0.14, 10,
+                core_color, scale_rgb(core_color, 0.78), base_ao * 0.95, phase, wind_w, flutter_w, verts, idxs,
             );
-            let cnt = petal_count.clamp(8, 18) as usize;
+            let cnt = petal_count.clamp(9, 18) as usize;
             for k in 0..cnt {
                 let a = rot0 + (k as f32 / cnt as f32) * TAU + rng.signed() * 0.04;
                 let rad = right * a.cos() + fwd * a.sin();
                 let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
-                let elev = 0.14_f32 + rng.signed() * 0.06;
+                let elev = 0.12_f32 + rng.signed() * 0.06;
                 let p_along = (rad * elev.cos() + up * elev.sin()).normalize_or(rad);
-                let p_up = tang.cross(p_along).normalize_or(up);
+                let p_up = p_along.cross(tang).normalize_or(up);
                 emit_petal_blade(
-                    origin + rad * (s * 0.20), p_along, tang, p_up,
-                    s * 0.66, s * 0.20, 0.06, 0.16, 2,
-                    lerp_rgb(petal_color, core_color, 0.12), bright_col,
-                    smooth_n, smooth_w, phase, wind_w, flutter_w, verts, idxs,
+                    origin + rad * (s * 0.22), p_along, tang, p_up,
+                    s * 0.68, s * 0.22, 0.08, 0.16, 3,
+                    lerp_rgb(petal_color, core_color, 0.10), bright_col,
+                    smooth_n, smooth_w, base_ao * 0.80, phase, wind_w, flutter_w, verts, idxs,
                 );
             }
         }
         FlowerStyle::Lotus => {
+            // Iconic prominent golden flat-topped Nelumbo seed torus + yellow stamen ring inside smooth cupped chalice!
+            emit_calyx_cup(origin, up, right, fwd, s * 0.26, s * 0.14, phase, wind_w, verts, idxs);
             emit_flower_disc(
-                origin + up * (s * 0.06), up, right, fwd, s * 0.22, s * 0.18, 7,
-                [0.95, 0.82, 0.22], [0.82, 0.68, 0.18], phase, wind_w, flutter_w, verts, idxs,
+                origin + up * (s * 0.16), up, right, fwd, s * 0.28, s * 0.04, 10,
+                [0.98, 0.82, 0.16], [0.84, 0.62, 0.10], base_ao * 0.95, phase, wind_w, flutter_w, verts, idxs,
             );
-            let cnt = petal_count.clamp(6, 12) as usize;
-            let cream_base = lerp_rgb([0.99, 0.96, 0.88], petal_color, 0.28);
-            for tier in 0..2 {
-                let elev = if tier == 0 { 0.92_f32 } else { 0.42_f32 };
-                let lm = if tier == 0 { 0.72 } else { 0.92 };
-                let wm = if tier == 0 { 0.40 } else { 0.46 };
+            emit_flower_disc(
+                origin + up * (s * 0.08), up, right, fwd, s * 0.34, s * 0.06, 12,
+                [0.96, 0.78, 0.14], [0.99, 0.90, 0.32], base_ao * 0.88, phase, wind_w, flutter_w, verts, idxs,
+            );
+            let cnt = petal_count.clamp(6, 10) as usize;
+            let cream_base = lerp_rgb([0.99, 0.96, 0.90], petal_color, 0.18);
+            for tier in 0..3 {
+                let (elev, lm, wm, cup, rec, aom) = match tier {
+                    0 => (1.12_f32, 0.74, 0.56, 0.52, -0.18, 0.68),
+                    1 => (0.72_f32, 0.88, 0.62, 0.38, -0.06, 0.84),
+                    _ => (0.38_f32, 0.96, 0.64, 0.24, 0.08, 0.98),
+                };
                 for k in 0..cnt {
                     let a = rot0 + (k as f32 / cnt as f32) * TAU + tier as f32 * (PI / cnt as f32);
                     let rad = right * a.cos() + fwd * a.sin();
                     let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
                     let p_along = (rad * elev.cos() + up * elev.sin()).normalize_or(rad);
-                    let p_up = tang.cross(p_along).normalize_or(up);
+                    let p_up = p_along.cross(tang).normalize_or(up);
                     emit_petal_blade(
-                        origin + rad * (s * 0.10), p_along, tang, p_up,
-                        s * lm, s * wm, 0.34, 0.05, 3,
-                        cream_base, petal_color, smooth_n, smooth_w, phase, wind_w, flutter_w, verts, idxs,
+                        origin + rad * (s * 0.16), p_along, tang, p_up,
+                        s * lm, s * wm, cup, rec, 4,
+                        cream_base, petal_color, smooth_n, smooth_w, base_ao * aom, phase, wind_w, flutter_w, verts, idxs,
                     );
                 }
             }
         }
         FlowerStyle::Sunflower => {
-            emit_calyx_cup(origin, up, right, fwd, s * 0.44, s * 0.16, phase, wind_w, verts, idxs);
-            // Rich dark seed disk with warm bronze ring
-            let seed_dark = [0.16, 0.10, 0.06];
-            let seed_rim = [0.34, 0.21, 0.08];
+            // Flat matte Fibonacci seed plate ringed by warm golden pollen (ZERO glossy chocolate eyeball!) + staggered rays!
+            emit_calyx_cup(origin, up, right, fwd, s * 0.54, s * 0.18, phase, wind_w, verts, idxs);
+            let seed_dark = [0.16, 0.10, 0.05];
+            let seed_ochre = [0.46, 0.30, 0.09];
+            let pollen_gold = [0.84, 0.58, 0.10];
+            // Flat wide pollen outer ring + flat dark seed disc
             emit_flower_disc(
-                origin + up * (s * 0.02), up, right, fwd, s * 0.44, s * 0.15, 10,
-                seed_dark, seed_rim, phase, wind_w, flutter_w, verts, idxs,
+                origin + up * (s * 0.02), up, right, fwd, s * 0.50, s * 0.03, 16,
+                seed_ochre, pollen_gold, base_ao * 0.90, phase, wind_w, flutter_w, verts, idxs,
             );
-            let cnt = petal_count.clamp(10, 20) as usize;
-            let gold_base = lerp_rgb(petal_color, [0.88, 0.48, 0.04], 0.38);
-            let gold_tip = lerp_rgb(petal_color, [1.0, 0.94, 0.35], 0.35);
+            emit_flower_disc(
+                origin + up * (s * 0.045), up, right, fwd, s * 0.38, s * 0.025, 14,
+                seed_dark, seed_ochre, base_ao * 0.80, phase, wind_w, flutter_w, verts, idxs,
+            );
+            let cnt = petal_count.clamp(14, 22) as usize;
+            let gold_base = lerp_rgb(petal_color, [0.84, 0.42, 0.02], 0.36);
+            let gold_tip = lerp_rgb(petal_color, [1.0, 0.92, 0.24], 0.28);
             for ring in 0..2 {
-                let elev = if ring == 0 { 0.18_f32 } else { 0.04_f32 };
+                let elev_b = if ring == 0 { 0.12_f32 } else { -0.02_f32 };
                 for k in 0..cnt {
-                    let a = rot0 + (k as f32 / cnt as f32) * TAU + ring as f32 * (PI / cnt as f32);
+                    let a = rot0 + (k as f32 / cnt as f32) * TAU + ring as f32 * (PI / cnt as f32) + rng.signed() * 0.04;
+                    let elev = elev_b + rng.signed() * 0.10;
                     let rad = right * a.cos() + fwd * a.sin();
                     let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
                     let p_along = (rad * elev.cos() + up * elev.sin()).normalize_or(rad);
-                    let p_up = tang.cross(p_along).normalize_or(up);
+                    let p_up = p_along.cross(tang).normalize_or(up);
                     emit_petal_blade(
-                        origin + rad * (s * 0.36), p_along, tang, p_up,
-                        s * (0.56 + ring as f32 * 0.10), s * 0.22, 0.10, 0.22, 2,
-                        gold_base, gold_tip, smooth_n, smooth_w, phase, wind_w, flutter_w, verts, idxs,
+                        origin + rad * (s * 0.42), p_along, tang, p_up,
+                        s * (0.56 + ring as f32 * 0.10 + rng.signed() * 0.06), s * 0.26, 0.08, 0.22 + rng.f32() * 0.12, 3,
+                        gold_base, gold_tip, smooth_n, smooth_w, base_ao * 0.85, phase, wind_w, flutter_w, verts, idxs,
                     );
                 }
             }
         }
         FlowerStyle::Hydrangea => {
-            // Spherical cluster of delicate 4-petal cross florets arranged via Fibonacci hemisphere
-            let florets = (petal_count.clamp(5, 14) + 3) as usize;
+            // Optimized lush spherical mophead (16 full overlapping 4-bract florets -> halves polycount!)
+            let florets = 16usize;
             let cluster_r = s * 0.56;
             let center = origin + up * (cluster_r * 0.65);
             let golden = 2.399_963_2_f32;
             for fi in 0..florets {
-                let y = 1.0 - (fi as f32 + 0.5) / florets as f32 * 1.35;
+                let y = 1.0 - (fi as f32 + 0.5) / florets as f32 * 1.38;
                 let r_ring = (1.0 - y * y).max(0.0).sqrt();
                 let theta = rot0 + fi as f32 * golden;
                 let dir = (right * (theta.cos() * r_ring) + fwd * (theta.sin() * r_ring) + up * y)
                     .normalize_or(up);
-                let fpos = center + dir * cluster_r;
+                let fpos = center + dir * (cluster_r * (0.88 + rng.f32() * 0.16));
                 let (f_up, f_r, f_f) = safe_frame(dir, right);
                 let shift = (fi as f32 / florets as f32 - 0.5) * 0.18;
                 let fcol = [
-                    (petal_color[0] + shift * 0.6).clamp(0.0, 1.0),
-                    (petal_color[1] - shift * 0.3).clamp(0.0, 1.0),
-                    (petal_color[2] + shift * 0.8).clamp(0.0, 1.0),
+                    (petal_color[0] + shift * 0.55).clamp(0.0, 1.0),
+                    (petal_color[1] - shift * 0.20).clamp(0.0, 1.0),
+                    (petal_color[2] + shift * 0.70).clamp(0.0, 1.0),
                 ];
-                let ftip = lerp_rgb(fcol, [1.0, 0.99, 1.0], 0.28);
-                let fl_len = s * 0.34;
-                let fl_wid = s * 0.26;
+                let ftip = lerp_rgb(fcol, [0.96, 0.98, 1.0], 0.25);
+                let fl_len = s * 0.29;
+                let fl_wid = s * 0.28;
+                let f_ao = (base_ao * (0.60 + 0.40 * (0.5 + 0.5 * dir.y))).clamp(0.42, 1.0);
                 for p_i in 0..4 {
                     let pa = theta + p_i as f32 * (PI * 0.5);
                     let prad = f_r * pa.cos() + f_f * pa.sin();
                     let ptang = (-f_r * pa.sin() + f_f * pa.cos()).normalize_or(f_f);
-                    let palong = (prad * 0.92 + f_up * 0.38).normalize_or(prad);
-                    let pup = ptang.cross(palong).normalize_or(f_up);
+                    let palong = (prad * 0.94 + f_up * 0.32).normalize_or(prad);
+                    let pup = palong.cross(ptang).normalize_or(f_up);
                     emit_petal_blade(
-                        fpos, palong, ptang, pup, fl_len, fl_wid, 0.16, 0.08, 2,
-                        scale_rgb(fcol, 0.82), ftip, dir, 0.45, phase, wind_w, flutter_w, verts, idxs,
+                        fpos, palong, ptang, pup, fl_len, fl_wid, 0.18, 0.08, 2,
+                        scale_rgb(fcol, 0.76), ftip, dir, 0.55, f_ao, phase, wind_w, flutter_w, verts, idxs,
                     );
                 }
             }
         }
         FlowerStyle::Tulip => {
-            emit_calyx_cup(origin, up, right, fwd, s * 0.18, s * 0.14, phase, wind_w, verts, idxs);
+            // Classic closed-goblet upright 6-petal chalice curving gracefully INWARD!
+            emit_calyx_cup(origin, up, right, fwd, s * 0.16, s * 0.12, phase, wind_w, verts, idxs);
             emit_flower_disc(
-                origin + up * (s * 0.14), up, right, fwd, s * 0.12, s * 0.14, 6,
-                [0.18, 0.14, 0.12], core_color, phase, wind_w, flutter_w, verts, idxs,
+                origin + up * (s * 0.12), up, right, fwd, s * 0.11, s * 0.12, 6,
+                [0.16, 0.12, 0.10], core_color, base_ao * 0.52, phase, wind_w, flutter_w, verts, idxs,
             );
             for whorl in 0..2 {
-                let elev = if whorl == 0 { 1.24_f32 } else { 1.06_f32 };
+                let elev = if whorl == 0 { 1.18_f32 } else { 1.02_f32 };
                 for k in 0..3 {
                     let a = rot0 + (k as f32 / 3.0) * TAU + whorl as f32 * (PI / 3.0);
                     let rad = right * a.cos() + fwd * a.sin();
                     let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
                     let p_along = (rad * elev.cos() + up * elev.sin()).normalize_or(up);
-                    let p_up = tang.cross(p_along).normalize_or(up);
+                    let p_up = p_along.cross(tang).normalize_or(up);
                     emit_petal_blade(
-                        origin + rad * (s * 0.05), p_along, tang, p_up,
-                        s * 0.92, s * 0.52, 0.42, -0.18, 3,
+                        origin + rad * (s * 0.06), p_along, tang, p_up,
+                        s * 0.92, s * 0.58, 0.52, -0.24, 4,
                         lerp_rgb(deep_col, core_color, 0.18), bright_col,
-                        smooth_n, smooth_w, phase, wind_w, flutter_w, verts, idxs,
+                        smooth_n, smooth_w, base_ao * 0.65, phase, wind_w, flutter_w, verts, idxs,
                     );
                 }
             }
         }
         FlowerStyle::Wisteria => {
-            // Cascading pendulous raceme hanging along `up` (which caller points downward `-Vec3::Y`)
+            // Tapered 3D hanging raceme (used when manually selecting 3D Wisteria style on Leaf/Vine)
             let tiers = 5usize;
-            let raceme_len = s * 2.15;
+            let raceme_len = s * 2.1;
             for ti in 0..tiers {
                 let u = ti as f32 / (tiers - 1) as f32;
                 let tpos = origin + up * (u * raceme_len);
                 let tier_scale = (1.0 - u * 0.58).max(0.32);
                 let cnt = if ti + 1 == tiers { 3 } else { 4 };
-                let col_b = lerp_rgb(deep_col, bright_col, u * 0.55);
+                let col_b = lerp_rgb(deep_col, bright_col, u * 0.50);
                 let col_t = lerp_rgb(petal_color, [0.98, 0.95, 1.0], 0.25 + u * 0.35);
                 for k in 0..cnt {
                     let a = rot0 + ti as f32 * 0.85 + (k as f32 / cnt as f32) * TAU;
                     let rad = right * a.cos() + fwd * a.sin();
                     let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
                     let p_along = (rad * 0.55 + up * 0.84).normalize_or(up);
-                    let p_up = tang.cross(p_along).normalize_or(rad);
+                    let p_up = p_along.cross(tang).normalize_or(rad);
                     emit_petal_blade(
                         tpos + rad * (s * 0.08 * tier_scale), p_along, tang, p_up,
-                        s * 0.58 * tier_scale, s * 0.38 * tier_scale, 0.28, 0.14, 2,
-                        col_b, col_t, smooth_n, smooth_w, phase, wind_w, flutter_w, verts, idxs,
+                        s * 0.56 * tier_scale, s * 0.42 * tier_scale, 0.26, 0.14, 2,
+                        col_b, col_t, smooth_n, smooth_w, base_ao * (0.72 + 0.25 * u), phase, wind_w, flutter_w, verts, idxs,
                     );
                 }
             }
         }
         FlowerStyle::Bell => {
-            // Nodding 5-lobed campanula / bluebell hanging along `up`
-            emit_calyx_cup(origin, -up, right, fwd, s * 0.22, s * 0.16, phase, wind_w, verts, idxs);
+            // Delicate nodding 5-lobed campanula / bluebell hanging along `up`
+            emit_calyx_cup(origin, -up, right, fwd, s * 0.18, s * 0.14, phase, wind_w, verts, idxs);
             let cnt = 5usize;
             for k in 0..cnt {
                 let a = rot0 + (k as f32 / cnt as f32) * TAU;
                 let rad = right * a.cos() + fwd * a.sin();
                 let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
                 let p_along = (up * 0.88 + rad * 0.46).normalize_or(up);
-                let p_up = tang.cross(p_along).normalize_or(rad);
+                let p_up = p_along.cross(tang).normalize_or(rad);
                 emit_petal_blade(
-                    origin + rad * (s * 0.06), p_along, tang, p_up,
-                    s * 0.85, s * 0.44, 0.30, 0.36, 3,
-                    deep_col, bright_col, smooth_n, smooth_w, phase, wind_w, flutter_w, verts, idxs,
+                    origin + rad * (s * 0.05), p_along, tang, p_up,
+                    s * 0.84, s * 0.44, 0.32, 0.28, 3,
+                    deep_col, bright_col, smooth_n, smooth_w, base_ao * 0.72, phase, wind_w, flutter_w, verts, idxs,
                 );
             }
             emit_flower_disc(
-                origin + up * (s * 0.42), up, right, fwd, s * 0.10, s * 0.12, 5,
-                core_color, scale_rgb(core_color, 0.8), phase, wind_w, flutter_w, verts, idxs,
+                origin + up * (s * 0.38), up, right, fwd, s * 0.09, s * 0.12, 5,
+                core_color, scale_rgb(core_color, 0.8), base_ao * 0.85, phase, wind_w, flutter_w, verts, idxs,
             );
+        }
+        FlowerStyle::Poppy => {
+            // Papaver rhoeas: 5 wide paper-silky crumpled cupped vermilion petals + jet-black basal blotches + dark green-black seed capsule!
+            emit_calyx_cup(origin, up, right, fwd, s * 0.16, s * 0.10, phase, wind_w, verts, idxs);
+            emit_flower_disc(
+                origin + up * (s * 0.04), up, right, fwd, s * 0.20, s * 0.22, 8,
+                [0.14, 0.20, 0.10], [0.06, 0.05, 0.06], base_ao * 0.70, phase, wind_w, flutter_w, verts, idxs,
+            );
+            let cnt = 5usize;
+            let black_blotch = [0.08, 0.03, 0.05];
+            for k in 0..cnt {
+                let a = rot0 + (k as f32 / cnt as f32) * TAU + rng.signed() * 0.08;
+                let rad = right * a.cos() + fwd * a.sin();
+                let tang = (-right * a.sin() + fwd * a.cos()).normalize_or(fwd);
+                let elev = 0.56_f32 + (k % 2) as f32 * 0.14;
+                let p_along = (rad * elev.cos() + up * elev.sin()).normalize_or(rad);
+                let p_up = p_along.cross(tang).normalize_or(up);
+                emit_petal_blade(
+                    origin + rad * (s * 0.08), p_along, tang, p_up,
+                    s * 0.92, s * 0.84, 0.44, 0.10, 4,
+                    black_blotch, petal_color, smooth_n, smooth_w, base_ao * 0.68, phase, wind_w, flutter_w, verts, idxs,
+                );
+            }
+        }
+        FlowerStyle::Orchid => {
+            // True 3D sculpted deeply-cupped zygomorphic Phalaenopsis moth orchid (full 3D volume from EVERY angle!)
+            let lip_col = lerp_rgb(core_color, [0.80, 0.12, 0.44], 0.58);
+            let throat_gold = [0.96, 0.78, 0.18];
+            let petal_shadow = lerp_rgb(petal_color, [0.86, 0.80, 0.88], 0.45);
+            // 3 Outer Sepals cupped forward
+            for &ang in &[PI * 0.5, -PI * 0.28, -PI * 0.72] {
+                let rad = right * ang.cos() + fwd * ang.sin();
+                let tang = (-right * ang.sin() + fwd * ang.cos()).normalize_or(fwd);
+                let p_along = (rad * 0.82 + up * 0.56).normalize_or(rad);
+                let p_up = p_along.cross(tang).normalize_or(up);
+                emit_petal_blade(
+                    origin, p_along, tang, p_up,
+                    s * 0.88, s * 0.48, 0.34, 0.26, 3,
+                    petal_shadow, bright_col, smooth_n, smooth_w, base_ao * 0.76, phase, wind_w, flutter_w, verts, idxs,
+                );
+            }
+            // 2 Broad Cupped Moth-Wing Lateral Petals sweeping forward in 3D
+            for &ang in &[0.16f32, PI - 0.16] {
+                let rad = right * ang.cos() + fwd * ang.sin();
+                let tang = (-right * ang.sin() + fwd * ang.cos()).normalize_or(fwd);
+                let p_along = (rad * 0.78 + up * 0.62).normalize_or(rad);
+                let p_up = p_along.cross(tang).normalize_or(up);
+                emit_petal_blade(
+                    origin + up * (s * 0.08), p_along, tang, p_up,
+                    s * 0.96, s * 0.86, 0.42, 0.22, 4,
+                    petal_shadow, bright_col, smooth_n, smooth_w, base_ao * 0.84, phase, wind_w, flutter_w, verts, idxs,
+                );
+            }
+            // Prominent 3D Trilobed Hooded Labellum (Lip) projecting forward + golden spotted throat!
+            let lip_along = (-fwd * 0.55 + up * 0.84).normalize_or(up);
+            let lip_up = lip_along.cross(right).normalize_or(up);
+            emit_petal_blade(
+                origin + up * (s * 0.12), lip_along, right, lip_up,
+                s * 0.62, s * 0.48, 0.72, 0.32, 3,
+                throat_gold, lip_col, smooth_n, smooth_w, base_ao * 0.72, phase, wind_w, flutter_w, verts, idxs,
+            );
+            emit_flower_disc(
+                origin + up * (s * 0.26), up, right, fwd, s * 0.14, s * 0.16, 6,
+                throat_gold, lip_col, base_ao * 0.90, phase, wind_w, flutter_w, verts, idxs,
+            );
+        }
+        FlowerStyle::LavenderSpike => {
+            // Soft velvety tightly-stacked 8-whorl Lavandula spike tapering to a delicate pointed bud tip!
+            let whorls = 8usize;
+            let spike_h = s * 2.15;
+            let calyx_col = [0.36, 0.34, 0.48];
+            for wi in 0..whorls {
+                let u = wi as f32 / (whorls - 1) as f32;
+                let center = origin + up * (u * spike_h);
+                let wr = (s * 0.30 * (1.0 - u * 0.62)).max(s * 0.09);
+                let buds = if wi + 1 == whorls { 3 } else { 4 };
+                for bi in 0..buds {
+                    let a = rot0 + wi as f32 * 0.85 + (bi as f32 / buds as f32) * TAU;
+                    let rad = right * a.cos() + fwd * a.sin();
+                    let bpos = center + rad * (wr * 0.55);
+                    let bud_axis = (rad * 0.44 + up * 0.90).normalize_or(up);
+                    let (bu, br, bf) = safe_frame(bud_axis, right);
+                    let bcol = lerp_rgb(petal_color, bright_col, u * 0.38 + rng.f32() * 0.22);
+                    emit_flower_disc(
+                        bpos, bu, br, bf, wr * 0.56, wr * 0.92, 5,
+                        bcol, calyx_col, base_ao * (0.70 + 0.30 * u), phase, wind_w, flutter_w, verts, idxs,
+                    );
+                }
+            }
         }
     }
 }
@@ -2897,8 +3455,364 @@ fn build_primitive_or_custom(mg: &MeshGenerator) -> (Vec<Vertex>, Vec<u32>) {
         PrimitiveType::Box => build_box_mesh(),
         PrimitiveType::Cylinder => build_cylinder_mesh(sides, false),
         PrimitiveType::Cone => build_cylinder_mesh(sides, true),
+        PrimitiveType::Pumpkin => build_pumpkin_mesh(mg.tint_color),
+        PrimitiveType::Tomato => build_tomato_mesh(mg.tint_color),
+        PrimitiveType::CornEar => build_corn_ear_mesh(),
+        PrimitiveType::BellPepper => build_bell_pepper_mesh(mg.tint_color),
+        PrimitiveType::Strawberry => build_strawberry_mesh(),
+        PrimitiveType::CabbageHead => build_cabbage_head_mesh(),
+        PrimitiveType::AloeRosette => build_aloe_rosette_mesh(),
+        PrimitiveType::CarrotRoot => build_carrot_root_mesh(),
         PrimitiveType::Sphere | PrimitiveType::CustomObj => build_sphere_mesh(sides, segs),
     }
+}
+
+/// Sculpted 10-ribbed Cucurbita pumpkin with recessed stem basin & curled woody green peduncle stalk!
+fn build_pumpkin_mesh(tint: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let sides = 20usize;
+    let segs = 12usize;
+    let orange_hi = tint;
+    let orange_rib = scale_rgb(tint, 0.72);
+    for iy in 0..=segs {
+        let v = iy as f32 / segs as f32;
+        let phi = v * PI;
+        let sin_p = phi.sin();
+        let cos_p = phi.cos();
+        for ix in 0..=sides {
+            let u = ix as f32 / sides as f32;
+            let theta = u * TAU;
+            let rib = 1.0 + 0.11 * (theta * 10.0).cos() * sin_p.max(0.0).powf(0.8);
+            let basin = if v < 0.22 { -0.14 * (1.0 - v / 0.22).powi(2) } else if v > 0.85 { 0.08 * ((v - 0.85) / 0.15).powi(2) } else { 0.0 };
+            let r = 0.56 * sin_p * rib;
+            let y = 0.42 + (0.42 * cos_p + basin);
+            let p = Vec3::new(r * theta.cos(), y, r * theta.sin());
+            let n = Vec3::new(
+                sin_p * theta.cos() + 0.18 * (theta * 10.0).sin() * (-theta.sin()),
+                cos_p * 1.25,
+                sin_p * theta.sin() + 0.18 * (theta * 10.0).sin() * theta.cos(),
+            ).normalize_or(Vec3::Y);
+            let groove = 0.5 + 0.5 * (theta * 10.0).cos();
+            let col = lerp_rgb(orange_rib, orange_hi, groove * 0.75 + (1.0 - v) * 0.25);
+            let ao = (0.52 + 0.48 * (1.0 - v) * (0.75 + 0.25 * groove)).clamp(0.42, 1.0);
+            verts.push(Vertex { pos: p.to_array(), normal: n.to_array(), uv: [u, v], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, ao] });
+        }
+    }
+    let stride = (sides + 1) as u32;
+    for iy in 0..segs as u32 {
+        for ix in 0..sides as u32 {
+            let a = iy * stride + ix;
+            idxs.extend_from_slice(&[a, a + 1, a + stride + 1, a, a + stride + 1, a + stride]);
+        }
+    }
+    // Curled green peduncle stem emerging from the recessed basin
+    let stem_nodes = vec![
+        SpineNode { pos: Vec3::new(0.0, 0.72, 0.0), tangent: Vec3::Y, normal: Vec3::X, binormal: Vec3::Z, radius: 0.085, t: 0.0 },
+        SpineNode { pos: Vec3::new(0.03, 0.88, 0.02), tangent: Vec3::new(0.25, 0.95, 0.18).normalize(), normal: Vec3::X, binormal: Vec3::Z, radius: 0.055, t: 0.5 },
+        SpineNode { pos: Vec3::new(0.11, 0.99, 0.05), tangent: Vec3::new(0.55, 0.78, 0.25).normalize(), normal: Vec3::X, binormal: Vec3::Z, radius: 0.042, t: 1.0 },
+    ];
+    let mut rng = Rng::new(7);
+    emit_tube_mesh(
+        &stem_nodes, 6, 0, EndCapMode::Caped, true, 1.0, 1.0, 0.0, 0.0,
+        0.35, 5.0, 0.4, 0.2, 5.0, &Curve::flare_base(), 0.0, 1.0, 0.0, 0.0,
+        [0.24, 0.38, 0.14], 0.0, 0.0, &mut rng, &mut verts, &mut idxs,
+    );
+    (verts, idxs)
+}
+
+/// Glossy 5-lobed oblate Tomato fruit crowned with a 5-pointed star green sepal calyx (VRChat-lean ~130 tris)!
+fn build_tomato_mesh(tint: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let sides = 10usize;
+    let segs = 6usize;
+    let col_dark = scale_rgb(tint, 0.76);
+    for iy in 0..=segs {
+        let v = iy as f32 / segs as f32;
+        let phi = v * PI;
+        for ix in 0..=sides {
+            let u = ix as f32 / sides as f32;
+            let theta = u * TAU;
+            let lobe = 1.0 + 0.055 * (theta * 5.0).cos() * phi.sin();
+            let dimple = if v < 0.20 { -0.10 * (1.0 - v / 0.20).powi(2) } else { 0.0 };
+            let r = 0.52 * phi.sin() * lobe;
+            let y = 0.44 * phi.cos() + dimple;
+            let p = Vec3::new(r * theta.cos(), y, r * theta.sin());
+            let n = Vec3::new(phi.sin() * theta.cos(), phi.cos() * 1.15, phi.sin() * theta.sin()).normalize_or(Vec3::Y);
+            let col = lerp_rgb(col_dark, tint, (1.0 - v * 0.45).clamp(0.0, 1.0));
+            verts.push(Vertex { pos: p.to_array(), normal: n.to_array(), uv: [u, v], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, 0.72 + 0.28 * (1.0 - v)] });
+        }
+    }
+    let stride = (sides + 1) as u32;
+    for iy in 0..segs as u32 {
+        for ix in 0..sides as u32 {
+            let a = iy * stride + ix;
+            idxs.extend_from_slice(&[a, a + 1, a + stride + 1, a, a + stride + 1, a + stride]);
+        }
+    }
+    // 5-pointed star green sepal calyx on top
+    for k in 0..5 {
+        let a = (k as f32 / 5.0) * TAU;
+        let rad = Vec3::new(a.cos(), 0.0, a.sin());
+        let tang = Vec3::new(-a.sin(), 0.0, a.cos());
+        let b = verts.len() as u32;
+        let c0 = Vec3::new(0.0, 0.42, 0.0);
+        let p1 = c0 + rad * 0.16 + tang * 0.07 + Vec3::Y * 0.04;
+        let p2 = c0 + rad * 0.16 - tang * 0.07 + Vec3::Y * 0.04;
+        let tip = c0 + rad * 0.34 - Vec3::Y * 0.03;
+        for (pos, col) in [(c0, [0.18, 0.42, 0.14]), (p1, [0.24, 0.50, 0.16]), (p2, [0.24, 0.50, 0.16]), (tip, [0.30, 0.56, 0.20])] {
+            verts.push(Vertex { pos: pos.to_array(), normal: [0.0, 1.0, 0.0], uv: [0.5, 0.5], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, 0.9] });
+        }
+        idxs.extend_from_slice(&[b, b + 1, b + 3, b, b + 3, b + 2]);
+    }
+    (verts, idxs)
+}
+
+/// Tapered golden Maize Corn Ear wrapped halfway in peeling green husk leaves!
+fn build_corn_ear_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let sides = 12usize;
+    let segs = 12usize;
+    for iy in 0..=segs {
+        let v = iy as f32 / segs as f32;
+        let env = (v * PI).sin().max(0.0).powf(0.45) * (1.0 - 0.30 * v);
+        let r_base = 0.26 * env.max(0.04);
+        let y = (v - 0.5) * 1.15;
+        for ix in 0..=sides {
+            let u = ix as f32 / sides as f32;
+            let a = u * TAU;
+            // Subtle kernel rows on upper exposed cob, smooth pale green husk on lower 45%
+            let is_husk = v < 0.46;
+            let bump = if is_husk { 1.06 } else { 1.0 + 0.05 * (v * 38.0).sin().abs() * (a * 10.0).cos().abs() };
+            let r = r_base * bump;
+            let p = Vec3::new(a.cos() * r, y, a.sin() * r);
+            let n = Vec3::new(a.cos(), (0.5 - v) * 0.4, a.sin()).normalize_or(Vec3::X);
+            let col = if is_husk {
+                lerp_rgb([0.28, 0.52, 0.18], [0.50, 0.68, 0.28], v / 0.46)
+            } else {
+                let k_sh = 0.85 + 0.15 * (v * 38.0).sin().abs();
+                scale_rgb([0.98, 0.80, 0.18], k_sh)
+            };
+            verts.push(Vertex { pos: p.to_array(), normal: n.to_array(), uv: [u, v], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, 0.72 + 0.28 * v] });
+        }
+    }
+    let stride = (sides + 1) as u32;
+    for iy in 0..segs as u32 {
+        for ix in 0..sides as u32 {
+            let a = iy * stride + ix;
+            idxs.extend_from_slice(&[a, a + 1, a + stride + 1, a, a + stride + 1, a + stride]);
+        }
+    }
+    // 4 curved peeling pale-green husk leaves flaring gracefully outward around cob
+    for k in 0..4 {
+        let a = (k as f32 / 4.0) * TAU + 0.35;
+        let rad = Vec3::new(a.cos(), 0.0, a.sin());
+        let tang = Vec3::new(-a.sin(), 0.0, a.cos());
+        let b = verts.len() as u32;
+        for iv in 0..=3usize {
+            let t = iv as f32 / 3.0;
+            let hw = 0.14 * (1.0 - t * 0.72);
+            let flare = 0.24 + t * t * 0.22;
+            let y = -0.35 + t * 0.92;
+            let col = lerp_rgb([0.30, 0.56, 0.20], [0.64, 0.76, 0.34], t);
+            for sgn in [-1.0f32, 1.0] {
+                let p = rad * flare + tang * (sgn * hw) + Vec3::Y * y;
+                verts.push(Vertex { pos: p.to_array(), normal: rad.to_array(), uv: [0.5, t], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, 0.85] });
+            }
+        }
+        for iv in 0..3u32 {
+            let r0 = b + iv * 2;
+            idxs.extend_from_slice(&[r0, r0 + 1, r0 + 3, r0, r0 + 3, r0 + 2]);
+        }
+    }
+    (verts, idxs)
+}
+
+/// Glossy 4-lobed blocky Capsicum Bell Pepper with green stem!
+fn build_bell_pepper_mesh(tint: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let sides = 16usize;
+    let segs = 10usize;
+    for iy in 0..=segs {
+        let v = iy as f32 / segs as f32;
+        let phi = v * PI;
+        for ix in 0..=sides {
+            let u = ix as f32 / sides as f32;
+            let theta = u * TAU;
+            let lobe = 1.0 + 0.14 * (theta * 4.0).cos() * phi.sin().max(0.0).powf(0.6);
+            let barrel = (phi.sin().max(0.0).powf(0.58)) * (1.05 - 0.20 * v);
+            let r = 0.44 * barrel * lobe;
+            let y = 0.54 * phi.cos();
+            let p = Vec3::new(r * theta.cos(), y, r * theta.sin());
+            let n = Vec3::new(theta.cos(), phi.cos() * 0.8, theta.sin()).normalize_or(Vec3::Y);
+            let col = lerp_rgb(scale_rgb(tint, 0.78), tint, 0.5 + 0.5 * (theta * 4.0).cos());
+            verts.push(Vertex { pos: p.to_array(), normal: n.to_array(), uv: [u, v], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, 0.72 + 0.28 * (1.0 - v)] });
+        }
+    }
+    let stride = (sides + 1) as u32;
+    for iy in 0..segs as u32 {
+        for ix in 0..sides as u32 {
+            let a = iy * stride + ix;
+            idxs.extend_from_slice(&[a, a + 1, a + stride + 1, a, a + stride + 1, a + stride]);
+        }
+    }
+    (verts, idxs)
+}
+
+/// Plump conical crimson Fragaria Strawberry with golden seed speckles & green leafy crown (~90 tris)!
+fn build_strawberry_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let sides = 8usize;
+    let segs = 5usize;
+    for iy in 0..=segs {
+        let v = iy as f32 / segs as f32; // 0 = top shoulder, 1 = pointed tip
+        let r = 0.44 * (v * PI).sin().max(0.0).powf(0.75) * (1.28 - 0.65 * v);
+        let y = 0.48 - v * 0.96;
+        for ix in 0..=sides {
+            let u = ix as f32 / sides as f32;
+            let a = u * TAU;
+            let p = Vec3::new(a.cos() * r, y, a.sin() * r);
+            let n = Vec3::new(a.cos(), 0.35 - v * 0.7, a.sin()).normalize_or(Vec3::Y);
+            let col = if v < 0.14 {
+                [0.24, 0.52, 0.16]
+            } else {
+                let seed = if (ix + iy) % 2 == 0 { 0.92 } else { 1.0 };
+                scale_rgb(lerp_rgb([0.94, 0.14, 0.16], [0.76, 0.06, 0.10], v), seed)
+            };
+            verts.push(Vertex { pos: p.to_array(), normal: n.to_array(), uv: [u, v], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, 0.72 + 0.28 * (1.0 - v)] });
+        }
+    }
+    let stride = (sides + 1) as u32;
+    for iy in 0..segs as u32 {
+        for ix in 0..sides as u32 {
+            let a = iy * stride + ix;
+            idxs.extend_from_slice(&[a, a + 1, a + stride + 1, a, a + stride + 1, a + stride]);
+        }
+    }
+    (verts, idxs)
+}
+
+/// True 3D tightly imbricate Brassica Cabbage rosette head: 4 concentric cupped crinkled spiral leaf layers
+/// completely wrapping the inner heart (ZERO bald billiard-ball core!) + dusty glaucous blue-green wrapper leaves!
+fn build_cabbage_head_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    // 4 Concentric tightly-overlapping rounded spiral leaf layers wrapping seamlessly from crown heart outward
+    let layers: [(usize, f32, f32, f32, f32, f32, f32, [f32; 3], [f32; 3], f32); 4] = [
+        (4, 0.14, 0.62, 0.72, 1.30, 0.78, -0.46, [0.64, 0.80, 0.56], [0.78, 0.90, 0.66], 0.66),
+        (5, 0.24, 0.78, 0.84, 1.04, 0.72, -0.36, [0.46, 0.68, 0.46], [0.66, 0.82, 0.56], 0.78),
+        (6, 0.34, 0.94, 0.96, 0.72, 0.58, -0.18, [0.28, 0.52, 0.38], [0.48, 0.70, 0.50], 0.88),
+        (7, 0.42, 1.12, 1.06, 0.34, 0.42, 0.08, [0.18, 0.42, 0.32], [0.36, 0.58, 0.44], 0.98),
+    ];
+    for (li, &(cnt, rad0, lm, wm, elev, cup, rec, c_base, c_tip, ao_l)) in layers.iter().enumerate() {
+        for k in 0..cnt {
+            let a = li as f32 * 0.68 + (k as f32 / cnt as f32) * TAU;
+            let rad = Vec3::new(a.cos(), 0.0, a.sin());
+            let tang = Vec3::new(-a.sin(), 0.0, a.cos());
+            let p_along = (rad * elev.cos() + Vec3::Y * elev.sin()).normalize();
+            let p_up = p_along.cross(tang).normalize_or(Vec3::Y);
+            emit_petal_blade(
+                Vec3::new(rad.x * rad0 * 0.38, 0.04 + li as f32 * 0.015, rad.z * rad0 * 0.38),
+                p_along, tang, p_up, lm, wm, cup, rec, 4,
+                c_base, c_tip, (rad * 0.5 + Vec3::Y * 0.5).normalize(), 0.35, ao_l * 0.65, 0.0, 0.05, 0.05,
+                &mut verts, &mut idxs,
+            );
+        }
+    }
+    (verts, idxs)
+}
+
+/// True 3D fleshy Aloe vera succulent rosette built in exact golden-angle (137.508 deg) phyllotaxis!
+/// Upright-curving plump triangular-section blades with distinct pale marginal saw-teeth & waxy mottling.
+fn build_aloe_rosette_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let golden = 2.399_963_2_f32;
+    let total = 16usize;
+    for i in 0..total {
+        let frac = i as f32 / (total - 1) as f32; // 0 = inner upright spear, 1 = outer arching succulent blade
+        let ang = i as f32 * golden;
+        let rad = Vec3::new(ang.cos(), 0.0, ang.sin());
+        let tang = Vec3::new(-ang.sin(), 0.0, ang.cos());
+        // Authentic upright Aloe vera cupping (NOT flat yucca splay!)
+        let elev = (1.42 - frac * 0.72).clamp(0.58, 1.44);
+        let blen = 0.62 + frac * 0.56;
+        let bwid = 0.19 + frac * 0.10;
+        let bthick = 0.095 + frac * 0.048;
+        let segs = 7usize;
+        let base_v = verts.len() as u32;
+        for s in 0..=segs {
+            let t = s as f32 / segs as f32;
+            let taper = (1.0 - t).powf(0.65).max(0.03);
+            let tooth = if s > 0 && s < segs { 1.0 + 0.28 * ((s % 2) as f32) } else { 1.0 };
+            let hw = bwid * 0.5 * taper * tooth;
+            let th = bthick * taper;
+            let curve_r = t * blen * elev.cos() + t * t * blen * 0.26 * frac;
+            let curve_y = 0.06 + t * blen * elev.sin() - t * t * blen * 0.22 * frac;
+            let center = rad * (0.04 + curve_r) + Vec3::Y * curve_y;
+            let up_l = (Vec3::Y * elev.cos() - rad * elev.sin()).normalize_or(Vec3::Y);
+            let col_body = lerp_rgb([0.24, 0.48, 0.30], [0.46, 0.66, 0.44], t * 0.65 + frac * 0.20);
+            let col_tooth = [0.76, 0.84, 0.66];
+            let ao = (0.48 + 0.52 * t * (0.65 + 0.35 * frac)).clamp(0.42, 1.0);
+            // 4-point plump concave-top / convex-keel fleshy succulent cross-section!
+            let ring_pts = [
+                (center - tang * hw + up_l * (th * 0.25), (-tang * 0.8 + up_l * 0.6).normalize(), col_tooth),
+                (center + up_l * (th * 0.05), up_l, col_body),
+                (center + tang * hw + up_l * (th * 0.25), (tang * 0.8 + up_l * 0.6).normalize(), col_tooth),
+                (center - up_l * th, -up_l, scale_rgb(col_body, 0.82)),
+            ];
+            for &(pos, n, col) in &ring_pts {
+                verts.push(Vertex { pos: pos.to_array(), normal: n.to_array(), uv: [0.5, t], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, ao] });
+            }
+        }
+        for s in 0..segs as u32 {
+            let r0 = base_v + s * 4;
+            let r1 = r0 + 4;
+            for side in 0..4u32 {
+                let n = (side + 1) % 4;
+                idxs.extend_from_slice(&[r0 + side, r0 + n, r1 + n, r0 + side, r1 + n, r1 + side]);
+            }
+        }
+    }
+    (verts, idxs)
+}
+
+/// Tapered orange Daucus carota taproot crown emerging naturally from soil with green collar!
+fn build_carrot_root_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idxs = Vec::new();
+    let sides = 12usize;
+    let segs = 8usize;
+    for iy in 0..=segs {
+        let v = iy as f32 / segs as f32; // 0 = green top crown, 1 = pointed taproot tip
+        let r = if v < 0.10 { 0.28 * (v / 0.10).max(0.0).sqrt().max(0.15) } else { 0.28 * (1.0 - (v - 0.10) / 0.90).max(0.0).powf(0.75).max(0.02) };
+        let y = 0.22 - v * 0.72;
+        let ring_groove = 1.0 - 0.03 * (v * 26.0).sin().abs();
+        for ix in 0..=sides {
+            let u = ix as f32 / sides as f32;
+            let a = u * TAU;
+            let p = Vec3::new(a.cos() * r * ring_groove, y, a.sin() * r * ring_groove);
+            let n = Vec3::new(a.cos(), if v < 0.10 { 0.75 } else { -0.22 }, a.sin()).normalize_or(Vec3::Y);
+            let col = if v < 0.14 {
+                lerp_rgb([0.34, 0.56, 0.18], [0.92, 0.44, 0.08], v / 0.14)
+            } else {
+                lerp_rgb([0.96, 0.46, 0.08], [0.82, 0.30, 0.05], v)
+            };
+            verts.push(Vertex { pos: p.to_array(), normal: n.to_array(), uv: [u, v], color: [col[0], col[1], col[2], 1.0], wind: [0.0, 0.0, 0.0, (0.95 - v * 0.45).clamp(0.45, 1.0)] });
+        }
+    }
+    let stride = (sides + 1) as u32;
+    for iy in 0..segs as u32 {
+        for ix in 0..sides as u32 {
+            let a = iy * stride + ix;
+            idxs.extend_from_slice(&[a, a + 1, a + stride + 1, a, a + stride + 1, a + stride]);
+        }
+    }
+    (verts, idxs)
 }
 
 fn build_sphere_mesh(sides: usize, segs: usize) -> (Vec<Vertex>, Vec<u32>) {
