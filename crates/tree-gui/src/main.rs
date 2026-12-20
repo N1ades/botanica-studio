@@ -33,7 +33,7 @@ use tree_core::TreeSession;
 
 use crate::glass_gl::{
     make_bg_glass_callback, make_modal_glass_callback, GlassCorner, GlassElement, GlassFrameParams, GlassKind,
-    LiquidGlassRenderer, OrbitCamera,
+    LiquidGlassRenderer, OrbitCamera, PhotoBgStyle,
 };
 use crate::theme::{
     apply_egui_theme, apply_win32_dwm_chrome, format_hex, install_liquid_glass_fonts, resolve_theme, u32_to_f32,
@@ -81,6 +81,36 @@ impl SculptTool {
     }
 }
 
+#[derive(Clone, Debug, serde::Deserialize)]
+struct BatchRenderJob {
+    #[serde(default = "default_batch_kind")]
+    kind: String, // "photo" | "ui"
+    preset: Option<String>,
+    output: String,
+    size: Option<u32>,
+    bg: Option<String>,
+    theme: Option<String>,
+    view: Option<String>,
+    tab: Option<String>,
+    preset_cat: Option<String>,
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    zoom: Option<f32>,
+    target_y_bias: Option<f32>,
+    sun_az: Option<f32>,
+    sun_el: Option<f32>,
+    soil: Option<bool>,
+    dof: Option<f32>,
+    fov: Option<f32>,
+    seed: Option<u32>,
+    samples: Option<u32>,
+    companion_preset: Option<String>,
+}
+
+fn default_batch_kind() -> String {
+    "photo".to_string()
+}
+
 #[derive(Clone, Default)]
 struct LaunchArgs {
     target: Option<String>,
@@ -98,6 +128,16 @@ struct LaunchArgs {
     initial_tab: Option<TabKind>,
     initial_preset_cat: Option<String>,
     screenshot_out: Option<PathBuf>,
+    photo_out: Option<PathBuf>,
+    photo_size: Option<u32>,
+    photo_bg: Option<String>,
+    yaw_deg: Option<f32>,
+    pitch_deg: Option<f32>,
+    zoom_mult: Option<f32>,
+    sun_az_deg: Option<f32>,
+    sun_el_deg: Option<f32>,
+    headless: bool,
+    batch_manifest: Option<PathBuf>,
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -159,7 +199,47 @@ fn parse_launch_args() -> LaunchArgs {
             "--screenshot" if i + 1 < args.len() => {
                 i += 1;
                 out.screenshot_out = Some(PathBuf::from(&args[i]));
+                out.headless = true;
             }
+            "--photo" if i + 1 < args.len() => {
+                i += 1;
+                out.photo_out = Some(PathBuf::from(&args[i]));
+                out.headless = true;
+            }
+            "--photo-size" if i + 1 < args.len() => {
+                i += 1;
+                out.photo_size = args[i].parse::<u32>().ok();
+            }
+            "--photo-bg" if i + 1 < args.len() => {
+                i += 1;
+                out.photo_bg = Some(args[i].clone());
+            }
+            "--yaw" if i + 1 < args.len() => {
+                i += 1;
+                out.yaw_deg = args[i].parse::<f32>().ok();
+            }
+            "--pitch" if i + 1 < args.len() => {
+                i += 1;
+                out.pitch_deg = args[i].parse::<f32>().ok();
+            }
+            "--zoom" if i + 1 < args.len() => {
+                i += 1;
+                out.zoom_mult = args[i].parse::<f32>().ok();
+            }
+            "--sun-az" if i + 1 < args.len() => {
+                i += 1;
+                out.sun_az_deg = args[i].parse::<f32>().ok();
+            }
+            "--sun-el" if i + 1 < args.len() => {
+                i += 1;
+                out.sun_el_deg = args[i].parse::<f32>().ok();
+            }
+            "--batch-render" if i + 1 < args.len() => {
+                i += 1;
+                out.batch_manifest = Some(PathBuf::from(&args[i]));
+                out.headless = true;
+            }
+            "--headless" => out.headless = true,
             "--appearance" => out.open_appearance = true,
             "--export-modal" => out.open_export = true,
             "--reduce-transparency" => out.reduce_transparency = true,
@@ -218,6 +298,7 @@ struct BotanicaStudioApp {
     sample_filter: String,
     sample_category: String,
     preset_category_filter: String,
+    preset_search: String,
     bark_textures: Vec<String>,
     leaf_textures: Vec<String>,
     status_notice: String,
@@ -225,6 +306,12 @@ struct BotanicaStudioApp {
     screenshot_out: Option<PathBuf>,
     screenshot_frames: u32,
     screenshot_done: Arc<std::sync::atomic::AtomicBool>,
+    batch_jobs: Vec<BatchRenderJob>,
+    batch_idx: usize,
+    batch_job_loaded: bool,
+    batch_job_frames: u32,
+    batch_ui_busy: Arc<std::sync::atomic::AtomicBool>,
+    batch_results: Vec<serde_json::Value>,
 }
 
 impl BotanicaStudioApp {
@@ -258,7 +345,7 @@ impl BotanicaStudioApp {
         let live_sync = LiveSyncServer::start();
 
         let mut session = TreeSession::new();
-        let mut status_notice = String::from("Ready · PBR + Liquid Glass Studio v0.7");
+        let mut status_notice = String::from("Ready · PBR + Liquid Glass Studio v0.8");
         if let Some(ref target) = launch.target {
             let opened_sample = if !target.eq_ignore_ascii_case("spruce_2m_4br")
                 && !target.eq_ignore_ascii_case("branch_only")
@@ -284,6 +371,62 @@ impl BotanicaStudioApp {
 
         let mut camera = OrbitCamera::default();
         camera.frame_bbox(session.mesh.bbox, launch.camera.unwrap_or(CameraPreset::Perspective));
+        if let Some(y) = launch.yaw_deg {
+            camera.yaw = y.to_radians();
+        }
+        if let Some(p) = launch.pitch_deg {
+            camera.pitch = p.to_radians();
+        }
+        if let Some(z) = launch.zoom_mult {
+            camera.distance = (camera.distance * z.clamp(0.25, 3.5)).max(0.15);
+        }
+        if let Some(sa) = launch.sun_az_deg {
+            session.project.lighting.sun_azimuth_deg = sa;
+        }
+        if let Some(se) = launch.sun_el_deg {
+            session.project.lighting.sun_elevation_deg = se;
+        }
+
+        let mut batch_jobs: Vec<BatchRenderJob> = Vec::new();
+        if let Some(ref mf) = launch.batch_manifest {
+            match std::fs::read_to_string(mf) {
+                Ok(txt) => match serde_json::from_str::<Vec<BatchRenderJob>>(txt.trim_start_matches('\u{feff}')) {
+                    Ok(parsed) => batch_jobs = parsed,
+                    Err(e) => {
+                        eprintln!("Failed parsing batch manifest {}: {e}", mf.display());
+                        std::process::exit(2);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("Failed reading batch manifest {}: {e}", mf.display());
+                    std::process::exit(2);
+                }
+            }
+        } else if let Some(ref pout) = launch.photo_out {
+            batch_jobs.push(BatchRenderJob {
+                kind: "photo".to_string(),
+                preset: launch.target.clone(),
+                output: pout.to_string_lossy().into_owned(),
+                size: launch.photo_size,
+                bg: launch.photo_bg.clone(),
+                theme: None,
+                view: None,
+                tab: None,
+                preset_cat: None,
+                yaw: launch.yaw_deg,
+                pitch: launch.pitch_deg,
+                zoom: launch.zoom_mult,
+                target_y_bias: None,
+                sun_az: launch.sun_az_deg,
+                sun_el: launch.sun_el_deg,
+                soil: Some(true),
+                dof: Some(1.1),
+                fov: Some(36.0),
+                seed: None,
+                samples: Some(32),
+                companion_preset: None,
+            });
+        }
 
         let sample_entries = session.list_tre_samples();
         let lib = presets::scan_texture_library();
@@ -344,6 +487,7 @@ impl BotanicaStudioApp {
             sample_filter: String::new(),
             sample_category: String::from("All"),
             preset_category_filter: launch.initial_preset_cat.unwrap_or_else(|| String::from("All")),
+            preset_search: String::new(),
             bark_textures: to_vec("bark"),
             leaf_textures: {
                 let mut v = to_vec("leaves");
@@ -355,6 +499,12 @@ impl BotanicaStudioApp {
             screenshot_out: launch.screenshot_out,
             screenshot_frames: 0,
             screenshot_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            batch_jobs,
+            batch_idx: 0,
+            batch_job_loaded: false,
+            batch_job_frames: 0,
+            batch_ui_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            batch_results: Vec::new(),
         }
     }
 
@@ -725,7 +875,7 @@ impl BotanicaStudioApp {
                             };
                             ui.label(egui::RichText::new(sync_txt).size(11.0).color(t.muted));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(egui::RichText::new("v0.7.0").font(FontId::monospace(10.8)).color(t.muted));
+                                ui.label(egui::RichText::new("v0.8.0").font(FontId::monospace(10.8)).color(t.muted));
                             });
                         },
                     );
@@ -1668,6 +1818,16 @@ impl BotanicaStudioApp {
                 ("Orchid", FlowerStyle::Orchid),
                 ("LavSpk", FlowerStyle::LavenderSpike),
                 ("Peony", FlowerStyle::Peony),
+                ("Dahlia", FlowerStyle::Dahlia),
+                ("Daffod", FlowerStyle::Daffodil),
+                ("Iris", FlowerStyle::Iris),
+                ("Hibisc", FlowerStyle::Hibiscus),
+                ("Calla", FlowerStyle::CallaLily),
+                ("Protea", FlowerStyle::Protea),
+                ("BldHrt", FlowerStyle::BleedingHeart),
+                ("Magnol", FlowerStyle::Magnolia),
+                ("Camell", FlowerStyle::Camellia),
+                ("BirdPr", FlowerStyle::BirdOfParadise),
             ] {
                 if glass_pill_button(ui, None, lbl, lf.flower_style == st, t, 58.0, 23.0).clicked() {
                     lf.flower_style = st;
@@ -1895,6 +2055,27 @@ impl BotanicaStudioApp {
                 ("Cabbage", PrimitiveType::CabbageHead),
                 ("Aloe", PrimitiveType::AloeRosette),
                 ("Carrot", PrimitiveType::CarrotRoot),
+                ("Apple", PrimitiveType::Apple),
+                ("Citrus", PrimitiveType::Citrus),
+                ("Grapes", PrimitiveType::GrapeCluster),
+                ("Banana", PrimitiveType::BananaBunch),
+                ("Pineap", PrimitiveType::Pineapple),
+                ("Eggplt", PrimitiveType::Eggplant),
+                ("Chili", PrimitiveType::ChiliPepper),
+                ("Cucumb", PrimitiveType::Cucumber),
+                ("Brocco", PrimitiveType::Broccoli),
+                ("Artich", PrimitiveType::Artichoke),
+                ("Radish", PrimitiveType::Radish),
+                ("Onion", PrimitiveType::Onion),
+                ("Fig", PrimitiveType::Fig),
+                ("Pomeg", PrimitiveType::Pomegranate),
+                ("Cherry", PrimitiveType::CherryPair),
+                ("P.Cone", PrimitiveType::PineCone),
+                ("Saguar", PrimitiveType::SaguaroCactus),
+                ("Prickl", PrimitiveType::PricklyPear),
+                ("Barrel", PrimitiveType::BarrelCactus),
+                ("Echev", PrimitiveType::EcheveriaRosette),
+                ("Mushrm", PrimitiveType::MushroomCap),
                 ("Custom OBJ", PrimitiveType::CustomObj),
             ] {
                 if glass_pill_button(ui, None, lbl, m.primitive == prim, t, 68.0, 24.0).clicked() {
@@ -2179,43 +2360,47 @@ impl BotanicaStudioApp {
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("{} Built-in Procedural Species (Trees, Bushes, Grasses, Flowers, Plants, Vines & Veggies)", PRESET_NAMES.len()))
-                            .font(semibold_font(15.0))
+                        egui::RichText::new(format!("{} Built-in Procedural Species (Trees, Tropical, Bushes, Grasses, Flowers, Plants, Vines & Veggies)", PRESET_NAMES.len()))
+                            .font(semibold_font(14.5))
                             .color(t.fg),
                     );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.preset_search).hint_text("Search 156 species...").desired_width(200.0));
+                    });
                 });
                 ui.add_space(6.0);
 
-                // Category filter pills (All, Trees, Bushes, Grasses, Flowers, Plants, Vines, Veggies)
+                // Category filter pills (All, Trees, Tropical, Bushes, Grasses, Flowers, Plants, Vines, Veggies)
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                    for cat in ["All", "Trees", "Bushes", "Grasses", "Flowers", "Plants", "Vines", "Veggies"] {
+                    for cat in ["All", "Trees", "Tropical", "Bushes", "Grasses", "Flowers", "Plants", "Vines", "Veggies"] {
                         let cnt = if cat == "All" {
                             PRESET_NAMES.len()
                         } else {
                             PRESET_NAMES.iter().filter(|n| preset_category(n) == cat).count()
                         };
                         let lbl = format!("{cat} ({cnt})");
-                        if glass_pill_button(ui, None, &lbl, self.preset_category_filter == cat, t, 82.0, 25.0).clicked() {
+                        if glass_pill_button(ui, None, &lbl, self.preset_category_filter == cat, t, 84.0, 25.0).clicked() {
                             self.preset_category_filter = cat.to_string();
                         }
                     }
                 });
                 ui.add_space(6.0);
 
-                // 1-click Biome Pack strip (10 biomes)
+                // 1-click Biome Pack strip (14 biomes)
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                     ui.label(egui::RichText::new("Export Biome Pack:").size(12.0).color(t.muted));
                     for &b in BIOME_NAMES {
                         let nice = b.replace('_', " ");
-                        if glass_pill_button(ui, None, &nice, false, t, 96.0, 24.0).clicked() {
+                        if glass_pill_button(ui, None, &nice, false, t, 108.0, 24.0).clicked() {
                             biome_export = Some(b);
                         }
                     }
                 });
                 ui.add_space(10.0);
 
+                let search_q = self.preset_search.trim().to_ascii_lowercase();
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let avail_w = ui.available_width().max(520.0);
                     let cols = ((avail_w / 255.0).floor() as usize).max(2);
@@ -2224,34 +2409,37 @@ impl BotanicaStudioApp {
                         .iter()
                         .copied()
                         .filter(|n| self.preset_category_filter == "All" || preset_category(n) == self.preset_category_filter)
+                        .filter(|n| search_q.is_empty() || n.replace('_', " ").contains(&search_q) || preset_category(n).to_ascii_lowercase().contains(&search_q))
                         .collect();
                     egui::Grid::new("qw_presets_grid").num_columns(cols).spacing([10.0, 10.0]).show(ui, |ui| {
                         for (i, name) in filtered.iter().copied().enumerate() {
                             let cat = preset_category(name);
                             let (r, resp) = ui.allocate_exact_size(Vec2::new(cw, 78.0), Sense::click());
-                            let p = ui.painter();
-                            let bg = if t.is_dark {
-                                if resp.hovered() { Color32::from_rgba_unmultiplied(28, 36, 52, 185) } else { Color32::from_rgba_unmultiplied(14, 18, 26, 140) }
-                            } else if resp.hovered() {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 215)
-                            } else {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 145)
-                            };
-                            p.rect_filled(r, CornerRadius::same(14), bg);
-                            p.rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0_f32, if resp.hovered() { t.accent } else { soft_border(t) }), StrokeKind::Inside);
+                            if ui.is_rect_visible(r) {
+                                let p = ui.painter();
+                                let bg = if t.is_dark {
+                                    if resp.hovered() { Color32::from_rgba_unmultiplied(28, 36, 52, 185) } else { Color32::from_rgba_unmultiplied(14, 18, 26, 140) }
+                                } else if resp.hovered() {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 215)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 145)
+                                };
+                                p.rect_filled(r, CornerRadius::same(14), bg);
+                                p.rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0_f32, if resp.hovered() { t.accent } else { soft_border(t) }), StrokeKind::Inside);
 
-                            let thumb_r = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 8.0), Vec2::splat(62.0));
-                            p.rect_filled(thumb_r, CornerRadius::same(10), Color32::from_rgb(16, 20, 28));
-                            if let Ok(proj) = presets::build_preset(name) {
-                                let k = format!("pre::{name}");
-                                if let Some(tid) = self.thumbs.get_or_request_project(&k, &proj, 96) {
-                                    p.image(tid, thumb_r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                let thumb_r = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 8.0), Vec2::splat(62.0));
+                                p.rect_filled(thumb_r, CornerRadius::same(10), Color32::from_rgb(16, 20, 28));
+                                if let Ok(proj) = presets::build_preset(name) {
+                                    let k = format!("pre::{name}");
+                                    if let Some(tid) = self.thumbs.get_or_request_project(&k, &proj, 96) {
+                                        p.image(tid, thumb_r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                    }
                                 }
-                            }
 
-                            let tx = thumb_r.right() + 12.0;
-                            p.text(Pos2::new(tx, r.top() + 26.0), Align2::LEFT_CENTER, name.replace('_', " "), semibold_font(14.0), t.fg);
-                            p.text(Pos2::new(tx, r.top() + 48.0), Align2::LEFT_CENTER, format!("{cat} · Procedural PBR"), FontId::proportional(11.4), t.muted);
+                                let tx = thumb_r.right() + 12.0;
+                                p.text(Pos2::new(tx, r.top() + 26.0), Align2::LEFT_CENTER, name.replace('_', " "), semibold_font(14.0), t.fg);
+                                p.text(Pos2::new(tx, r.top() + 48.0), Align2::LEFT_CENTER, format!("{cat} · Procedural PBR"), FontId::proportional(11.4), t.muted);
+                            }
                             if resp.clicked() {
                                 picked = Some(name);
                             }
@@ -2650,6 +2838,245 @@ impl eframe::App for BotanicaStudioApp {
 
         self.draw_elevated_modal(ctx, screen, pointer, focused);
 
+        // High-speed Headless GPU Batch & `--photo` Studio Pipeline (handles both photo & UI frames in 1 process!)
+        if !self.batch_jobs.is_empty() {
+            if self.batch_ui_busy.load(std::sync::atomic::Ordering::Acquire) {
+                ctx.request_repaint();
+                return;
+            }
+            if self.batch_idx >= self.batch_jobs.len() {
+                if let Ok(summary) = serde_json::to_string_pretty(&self.batch_results) {
+                    println!("{summary}");
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            let job = self.batch_jobs[self.batch_idx].clone();
+            if job.kind.eq_ignore_ascii_case("photo") {
+                // Execute photorealistic 2x-SSAA HDR offscreen photo render directly on GPU!
+                let preset_name = job.preset.clone().unwrap_or_else(|| self.session.project.name.clone());
+                if let Some(ref pn) = job.preset {
+                    let _ = self.session.load_preset(pn);
+                }
+                if let Some(s) = job.seed {
+                    self.session.project.general.seed = s;
+                    self.session.mark_dirty();
+                }
+                if let Some(sa) = job.sun_az {
+                    self.session.project.lighting.sun_azimuth_deg = sa;
+                }
+                if let Some(se) = job.sun_el {
+                    self.session.project.lighting.sun_elevation_deg = se;
+                }
+                self.session.ensure_mesh();
+                self.mesh_arc = Arc::new(self.session.mesh.clone());
+                self.mesh_revision = self.mesh_revision.wrapping_add(1).max(1);
+
+                let mut cam = OrbitCamera::default();
+                cam.fov_deg = job.fov.unwrap_or(35.0);
+                cam.frame_bbox(self.session.mesh.bbox, CameraPreset::Perspective);
+                cam.yaw = job.yaw.unwrap_or(28.0).to_radians();
+                cam.pitch = job.pitch.unwrap_or(14.0).to_radians();
+                cam.distance = (cam.distance * job.zoom.unwrap_or(0.86)).max(0.14);
+                if let Some(yb) = job.target_y_bias {
+                    let h = self.session.mesh.bbox.size()[1];
+                    cam.target.y += h * yb;
+                }
+
+                let bg_style = match job.bg.as_deref() {
+                    None | Some("auto") | Some("") => PhotoBgStyle::for_species(&preset_name),
+                    Some(other) => PhotoBgStyle::parse(other),
+                };
+                let out_size = job.size.unwrap_or(1024);
+                let show_soil = job.soil.unwrap_or(true);
+                let dof_strength = job.dof.unwrap_or(1.15);
+                let sample_count = job.samples.unwrap_or(64);
+                let bg_seed = (self.batch_idx as f32 + 1.0) * 1.73 + (self.session.project.general.seed as f32 * 0.01);
+                let out_path = PathBuf::from(&job.output);
+                if let Some(parent) = out_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+
+                // Build 3 genuinely distinct-seed 3D background companion variants (ZERO cloned copies!)
+                let mut companion_meshes: Vec<TreeMesh> = Vec::new();
+                if show_soil && bg_style != PhotoBgStyle::DarkStudio {
+                    let base_seed = self.session.project.general.seed;
+                    for &seed_off in &[19u32, 53u32, 97u32] {
+                        let mut cs = TreeSession::new();
+                        let loaded = if let Some(ref cp) = job.companion_preset {
+                            cs.load_preset(cp).is_ok()
+                        } else if let Some(ref pn) = job.preset {
+                            cs.load_preset(pn).is_ok()
+                        } else {
+                            cs.project = self.session.project.clone();
+                            true
+                        };
+                        if loaded {
+                            cs.project.general.seed = base_seed.wrapping_add(seed_off);
+                            cs.mark_dirty();
+                            cs.ensure_mesh();
+                            companion_meshes.push(cs.mesh);
+                        }
+                    }
+                }
+                let comp_arc = Arc::new(companion_meshes);
+
+                let renderer = self.gl_renderer.clone();
+                let mesh_arc = self.mesh_arc.clone();
+                let rev = self.mesh_revision;
+                let lighting = self.session.project.lighting.clone();
+                let busy = self.batch_ui_busy.clone();
+                busy.store(true, std::sync::atomic::Ordering::Release);
+
+                self.batch_results.push(serde_json::json!({
+                    "kind": "photo",
+                    "preset": preset_name,
+                    "output": job.output,
+                    "size": out_size,
+                    "triangles": self.session.mesh.stats.total_triangles,
+                    "height_m": self.session.mesh.stats.height_m,
+                }));
+                self.batch_idx += 1;
+                self.batch_job_loaded = false;
+
+                let cb = egui::PaintCallback {
+                    rect: screen,
+                    callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| {
+                        let mut r = renderer.lock().unwrap();
+                        r.sync_mesh(painter.gl(), &mesh_arc, rev);
+                        r.sync_photo_companions(painter.gl(), &comp_arc);
+                        let rgba = r.render_photo_rgba(
+                            painter.gl(),
+                            out_size,
+                            &cam,
+                            &lighting,
+                            bg_style,
+                            show_soil,
+                            dof_strength,
+                            bg_seed,
+                            sample_count,
+                        );
+                        let _ = image::save_buffer_with_format(
+                            &out_path,
+                            &rgba,
+                            out_size,
+                            out_size,
+                            image::ColorType::Rgba8,
+                            image::ImageFormat::Png,
+                        );
+                        busy.store(false, std::sync::atomic::Ordering::Release);
+                    })),
+                };
+                ctx.layer_painter(LayerId::new(Order::Debug, Id::new("qw_batch_photo"))).add(cb);
+                ctx.request_repaint();
+                return;
+            } else {
+                // Full Liquid Glass UI screenshot job inside batch runner
+                if !self.batch_job_loaded {
+                    if let Some(ref pn) = job.preset {
+                        let _ = self.session.load_preset(pn);
+                        self.sync_after_edit(true);
+                    }
+                    if let Some(ref th) = job.theme {
+                        let p = match th.to_ascii_lowercase().as_str() {
+                            "light" => ThemePreset::Light,
+                            "violet" => ThemePreset::Violet,
+                            "rose" => ThemePreset::Rose,
+                            "ocean" => ThemePreset::Ocean,
+                            "forest" => ThemePreset::Forest,
+                            _ => ThemePreset::Dark,
+                        };
+                        self.theme_settings.preset = p;
+                        self.theme = resolve_theme(&self.theme_settings);
+                        apply_egui_theme(ctx, self.theme);
+                    }
+                    if let Some(ref v) = job.view {
+                        self.route = match v.to_ascii_lowercase().as_str() {
+                            "breed" => StudioRoute::Breed,
+                            "samples" => StudioRoute::Samples,
+                            "presets" => StudioRoute::Presets,
+                            _ => StudioRoute::Viewport,
+                        };
+                    }
+                    if let Some(ref tb) = job.tab {
+                        if let Ok(t) = TabKind::parse(tb) {
+                            self.active_tab = t;
+                        }
+                    }
+                    if let Some(ref cat) = job.preset_cat {
+                        self.preset_category_filter = cat.clone();
+                    }
+                    if let Some(y) = job.yaw {
+                        self.camera.yaw = y.to_radians();
+                    }
+                    if let Some(p) = job.pitch {
+                        self.camera.pitch = p.to_radians();
+                    }
+                    self.batch_job_loaded = true;
+                    self.batch_job_frames = 0;
+                    ctx.request_repaint();
+                    return;
+                }
+                self.batch_job_frames += 1;
+                if screen.width() < 1000.0 || screen.height() < 600.0 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1380.0, 860.0)));
+                    ctx.request_repaint();
+                    return;
+                }
+                let tex_busy = self.gl_renderer.lock().map(|r| r.has_pending_textures()).unwrap_or(false);
+                let thumb_busy = self.thumbs.has_pending();
+                let min_f = if self.route == StudioRoute::Presets { 24 } else { 5 };
+                let max_f = if self.route == StudioRoute::Presets { 420 } else { 70 };
+                if (self.batch_job_frames >= min_f && !tex_busy && !thumb_busy) || self.batch_job_frames >= max_f {
+                    let save_path = PathBuf::from(&job.output);
+                    if let Some(parent) = save_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let busy = self.batch_ui_busy.clone();
+                    busy.store(true, std::sync::atomic::Ordering::Release);
+                    self.batch_results.push(serde_json::json!({
+                        "kind": "ui",
+                        "preset": job.preset,
+                        "view": job.view,
+                        "output": job.output,
+                    }));
+                    self.batch_idx += 1;
+                    self.batch_job_loaded = false;
+                    let cb = egui::PaintCallback {
+                        rect: screen,
+                        callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                            use glow::HasContext as _;
+                            let gl = painter.gl();
+                            let vp = info.viewport_in_pixels();
+                            let w = vp.width_px.max(1) as usize;
+                            let h = vp.height_px.max(1) as usize;
+                            let mut buf = vec![0u8; w * h * 4];
+                            unsafe {
+                                gl.finish();
+                                gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                                gl.read_pixels(
+                                    vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px,
+                                    glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)),
+                                );
+                            }
+                            let mut flipped = vec![0u8; w * h * 4];
+                            for y in 0..h {
+                                let src = &buf[(h - 1 - y) * w * 4..(h - y) * w * 4];
+                                let dst = &mut flipped[y * w * 4..(y + 1) * w * 4];
+                                dst.copy_from_slice(src);
+                                for px in dst.chunks_exact_mut(4) { px[3] = 255; }
+                            }
+                            let _ = image::save_buffer_with_format(&save_path, &flipped, w as u32, h as u32, image::ColorType::Rgba8, image::ImageFormat::Png);
+                            busy.store(false, std::sync::atomic::Ordering::Release);
+                        })),
+                    };
+                    ctx.layer_painter(LayerId::new(Order::Debug, Id::new("qw_batch_ui"))).add(cb);
+                }
+                ctx.request_repaint();
+                return;
+            }
+        }
+
         // Built-in GPU glReadPixels `--screenshot <path.png>` capture (works even on locked/headless desktops!)
         if self.screenshot_done.load(std::sync::atomic::Ordering::Acquire) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2658,7 +3085,8 @@ impl eframe::App for BotanicaStudioApp {
             let tex_busy = self.gl_renderer.lock().map(|r| r.has_pending_textures()).unwrap_or(false);
             let thumb_busy = self.thumbs.has_pending();
             let min_frames = if self.route == StudioRoute::Presets { 36 } else { 6 };
-            if (self.screenshot_frames >= min_frames && !tex_busy && !thumb_busy) || self.screenshot_frames >= 90 {
+            let max_frames = if self.route == StudioRoute::Presets { 420 } else { 90 };
+            if (self.screenshot_frames >= min_frames && !tex_busy && !thumb_busy) || self.screenshot_frames >= max_frames {
                 let save_path = out_path.clone();
                 let done_flag = self.screenshot_done.clone();
                 self.screenshot_out = None;
@@ -2714,14 +3142,26 @@ impl eframe::App for BotanicaStudioApp {
 
 fn main() -> eframe::Result<()> {
     let launch = parse_launch_args();
+    let mut vp = egui::ViewportBuilder::default()
+        .with_title("Botanica Studio")
+        .with_inner_size([1380.0, 860.0])
+        .with_min_inner_size([1080.0, 680.0])
+        .with_decorations(false);
+    if launch.headless {
+        // Only hide from taskbar when running pure offscreen FBO photo jobs; UI captures need standard OS window sizing!
+        let has_ui_capture = launch.screenshot_out.is_some()
+            || launch.batch_manifest.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.contains("\"ui\"")).unwrap_or(false);
+        if has_ui_capture {
+            vp = vp.with_position([32.0, 32.0]);
+        } else {
+            vp = vp.with_position([-2600.0, 40.0]).with_taskbar(false).with_active(false);
+        }
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Botanica Studio")
-            .with_inner_size([1380.0, 860.0])
-            .with_min_inner_size([1080.0, 680.0])
-            .with_decorations(false),
+        viewport: vp,
         depth_buffer: 24,
         multisampling: 4,
+        persist_window: !launch.headless,
         ..Default::default()
     };
 

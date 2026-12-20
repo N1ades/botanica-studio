@@ -2,6 +2,7 @@
 
 pub mod ao;
 pub mod atlas;
+pub mod botanical_meshes;
 pub mod curve;
 pub mod export;
 pub mod fit;
@@ -12,6 +13,7 @@ pub mod mesh;
 pub mod params;
 pub mod presets;
 pub mod proc_tex;
+pub mod proc_tex_extra;
 pub mod render;
 pub mod rng;
 pub mod sample_cache;

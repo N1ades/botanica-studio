@@ -1,409 +1,8 @@
-//! Built-in species presets and automatic Tree It CC0/CC-BY texture library discovery.
-
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+﻿//! Original 56 built-in botanical species presets.
 
 use crate::curve::Curve;
 use crate::params::*;
-
-pub const PRESET_NAMES: &[&str] = &[
-    // Trees (23)
-    "spruce",
-    "spruce_2m_4br",
-    "oak",
-    "birch",
-    "maple",
-    "autumn_maple",
-    "sakura",
-    "bonsai",
-    "pine",
-    "alpine_pine",
-    "willow",
-    "fir",
-    "cypress",
-    "redwood",
-    "acacia",
-    "baobab",
-    "apple_blossom",
-    "dead_tree",
-    "bamboo",
-    "palm",
-    "tropical_fern",
-    "stump",
-    "branch_only",
-    // Bushes & Shrubs (6)
-    "bush",
-    "rose_bush",
-    "hydrangea_bush",
-    "berry_bush",
-    "boxwood_hedge",
-    "azalea_shrub",
-    // Grasses & Culinary Herbs (6)
-    "meadow_grass",
-    "wheat_field",
-    "pampas_grass",
-    "cattail_reed",
-    "basil_herb",
-    "rosemary_herb",
-    // Flowers (7)
-    "lavender_clump",
-    "sunflower",
-    "wildflower_meadow",
-    "lotus_pond",
-    "red_poppy",
-    "orchid",
-    "peony_bush",
-    // Houseplants & Succulents (3)
-    "monstera",
-    "aloe_vera",
-    "snake_plant",
-    // Vines & Draped Trees (5)
-    "wisteria_tree",
-    "ivy_oak",
-    "jungle_liana",
-    "hanging_ivy",
-    "bramble_vine",
-    // Vegetables & Garden Crops (6)
-    "tomato_plant",
-    "pumpkin_vine",
-    "corn_stalk",
-    "cabbage_patch",
-    "carrot_plant",
-    "strawberry_patch",
-];
-
-/// Return UI/library category ("Trees", "Bushes", "Grasses", "Flowers", "Plants", "Vines", or "Veggies") for a built-in preset name.
-pub fn preset_category(name: &str) -> &'static str {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "bush" | "rose_bush" | "hydrangea_bush" | "berry_bush" | "boxwood_hedge" | "azalea_shrub" => "Bushes",
-        "meadow_grass" | "wheat_field" | "pampas_grass" | "cattail_reed" | "basil_herb" | "rosemary_herb" => "Grasses",
-        "lavender_clump" | "sunflower" | "wildflower_meadow" | "lotus_pond" | "red_poppy" | "orchid" | "peony_bush" => "Flowers",
-        "monstera" | "aloe_vera" | "snake_plant" => "Plants",
-        "wisteria_tree" | "ivy_oak" | "jungle_liana" | "hanging_ivy" | "bramble_vine" => "Vines",
-        "tomato_plant" | "pumpkin_vine" | "corn_stalk" | "cabbage_patch" | "carrot_plant" | "strawberry_patch" => "Veggies",
-        _ => "Trees",
-    }
-}
-
-pub const BIOME_NAMES: &[&str] = &[
-    "temperate_forest",
-    "japanese_garden",
-    "boreal_taiga",
-    "savanna_desert",
-    "tropical_jungle",
-    "winter_alpine",
-    "flower_meadow",
-    "overgrown_ruins",
-    "kitchen_garden",
-    "wild_grassland",
-];
-
-/// Build a full TextureSet from a built-in `proc://` URI (zero external assets required!).
-pub fn proc_tex_set(base_uri: &str) -> TextureSet {
-    TextureSet {
-        diffuse: Some(base_uri.to_string()),
-        normal: Some(crate::proc_tex::companion_uri(base_uri, "normal")),
-        roughness: Some(crate::proc_tex::companion_uri(base_uri, "roughness")),
-        translucency: if base_uri.starts_with("proc://leaf/") || base_uri.starts_with("proc://flower/") {
-            Some(crate::proc_tex::companion_uri(base_uri, "translucency"))
-        } else {
-            None
-        },
-        displacement: None,
-        alpha_mask: None,
-    }
-}
-
-fn default_texture_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(env_dir) = std::env::var("TREEIT_INSTALL_DIR") {
-        roots.push(PathBuf::from(env_dir));
-    }
-    roots.push(PathBuf::from(r"C:\Program Files (x86)\Tree It"));
-    roots
-}
-
-pub fn find_installed_texture(rel_candidates: &[&str]) -> Option<String> {
-    for root in default_texture_roots() {
-        for rel in rel_candidates {
-            let p = root.join(rel);
-            if p.is_file() {
-                return Some(p.to_string_lossy().into_owned());
-            }
-        }
-    }
-    None
-}
-
-static TEXTURE_LIB_CACHE: OnceLock<serde_json::Value> = OnceLock::new();
-
-pub fn scan_texture_library() -> serde_json::Value {
-    TEXTURE_LIB_CACHE.get_or_init(scan_texture_library_uncached).clone()
-}
-
-fn scan_texture_library_uncached() -> serde_json::Value {
-    let mut bark = Vec::new();
-    let mut leaves = Vec::new();
-    let mut stump = Vec::new();
-    let mut samples = Vec::new();
-
-    for root in default_texture_roots() {
-        let tex_dir = root.join("Textures");
-        if tex_dir.is_dir() {
-            for (sub, dst) in [("Bark", &mut bark), ("Leaves", &mut leaves), ("Stump", &mut stump)] {
-                let d = tex_dir.join(sub);
-                if let Ok(rd) = std::fs::read_dir(&d) {
-                    for ent in rd.flatten() {
-                        let p = ent.path();
-                        if p.is_file() {
-                            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                                if matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "bmp" | "tga") {
-                                    dst.push(p.to_string_lossy().into_owned());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let sample_dir = root.join("Trees").join("samples Library");
-            if sample_dir.is_dir() {
-                collect_files_by_ext(&sample_dir, "png", &mut samples, 200);
-            }
-            break;
-        }
-    }
-
-    bark.sort();
-    leaves.sort();
-    stump.sort();
-    samples.sort();
-
-    // Always prepend built-in zero-asset procedural PBR textures so every user has instant PBR materials!
-    let mut all_bark: Vec<String> = crate::proc_tex::PROC_BARK_URIS.iter().map(|s| s.to_string()).collect();
-    all_bark.extend(bark);
-    let mut all_leaves: Vec<String> = crate::proc_tex::PROC_LEAF_URIS.iter().map(|s| s.to_string()).collect();
-    all_leaves.extend(leaves);
-    let all_flowers: Vec<String> = crate::proc_tex::PROC_FLOWER_URIS.iter().map(|s| s.to_string()).collect();
-
-    serde_json::json!({
-        "presets": PRESET_NAMES,
-        "biomes": BIOME_NAMES,
-        "textures": {
-            "bark": all_bark,
-            "leaves": all_leaves,
-            "flowers": all_flowers,
-            "stump": stump,
-            "sample_textures": samples,
-        }
-    })
-}
-
-fn collect_files_by_ext(dir: &Path, ext: &str, out: &mut Vec<String>, limit: usize) {
-    if out.len() >= limit {
-        return;
-    }
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for ent in rd.flatten() {
-            if out.len() >= limit {
-                break;
-            }
-            let p = ent.path();
-            if p.is_dir() {
-                collect_files_by_ext(&p, ext, out, limit);
-            } else if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case(ext)).unwrap_or(false) {
-                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-                if !name.contains("_normal") && !name.contains("_roughness") && !name.contains("_trans") {
-                    out.push(p.to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-}
-
-fn tex_set(diffuse: &[&str], normal: &[&str], roughness: &[&str], trans: &[&str]) -> TextureSet {
-    let found_d = find_installed_texture(diffuse);
-    if found_d.is_some() {
-        return TextureSet {
-            diffuse: found_d,
-            normal: find_installed_texture(normal),
-            roughness: find_installed_texture(roughness),
-            translucency: find_installed_texture(trans),
-            displacement: None,
-            alpha_mask: None,
-        };
-    }
-    // Zero-asset fallback to built-in procedural PBR textures based on path hint
-    let hint = diffuse.first().copied().unwrap_or("").to_ascii_lowercase();
-    let fallback_uri = if hint.contains("bark") {
-        if hint.contains("birch") { "proc://bark/birch_peeling" }
-        else if hint.contains("pine") || hint.contains("bark06") { "proc://bark/pine_scaly" }
-        else { "proc://bark/oak_fissured" }
-    } else if hint.contains("spruce") || hint.contains("pine") || hint.contains("fir") {
-        "proc://leaf/spruce_needles"
-    } else if hint.contains("birch") {
-        "proc://leaf/birch_leaves"
-    } else if hint.contains("maple") {
-        "proc://leaf/maple_autumn"
-    } else if hint.contains("palm") {
-        "proc://leaf/palm_frond"
-    } else if hint.contains("fern") {
-        "proc://leaf/fern_blade"
-    } else if !hint.is_empty() {
-        "proc://leaf/oak_cluster"
-    } else {
-        return TextureSet::default();
-    };
-    proc_tex_set(fallback_uri)
-}
-
-pub fn build_preset(name: &str) -> Result<TreeProject, String> {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "spruce" => Ok(preset_spruce()),
-        "spruce_2m_4br" | "spruce_2m" => Ok(preset_spruce_2m_4br()),
-        "oak" => Ok(preset_oak()),
-        "birch" => Ok(preset_birch()),
-        "maple" => Ok(preset_maple()),
-        "autumn_maple" | "maple_autumn" => Ok(preset_autumn_maple()),
-        "sakura" | "cherry" | "cherry_blossom" => Ok(preset_sakura()),
-        "bonsai" => Ok(preset_bonsai()),
-        "pine" => Ok(preset_pine()),
-        "alpine_pine" | "snow_pine" => Ok(preset_alpine_pine()),
-        "willow" => Ok(preset_willow()),
-        "fir" => Ok(preset_fir()),
-        "cypress" => Ok(preset_cypress()),
-        "redwood" | "sequoia" => Ok(preset_redwood()),
-        "acacia" => Ok(preset_acacia()),
-        "baobab" => Ok(preset_baobab()),
-        "apple_blossom" | "orchard" => Ok(preset_apple_blossom()),
-        "dead_tree" | "dead" | "snag" => Ok(preset_dead_tree()),
-        "bamboo" => Ok(preset_bamboo()),
-        "palm" => Ok(preset_palm()),
-        "tropical_fern" | "fern" => Ok(preset_tropical_fern()),
-        "bush" => Ok(preset_bush()),
-        "rose_bush" | "roses" | "rose" => Ok(preset_rose_bush()),
-        "hydrangea_bush" | "hydrangea" => Ok(preset_hydrangea_bush()),
-        "berry_bush" | "berries" => Ok(preset_berry_bush()),
-        "boxwood_hedge" | "hedge" | "boxwood" => Ok(preset_boxwood_hedge()),
-        "azalea_shrub" | "azalea" | "shrub" => Ok(preset_azalea_shrub()),
-        "lavender_clump" | "lavender" => Ok(preset_lavender_clump()),
-        "sunflower" | "sunflowers" => Ok(preset_sunflower()),
-        "wildflower_meadow" | "wildflowers" | "meadow" => Ok(preset_wildflower_meadow()),
-        "lotus_pond" | "lotus" | "water_lily" => Ok(preset_lotus_pond()),
-        "red_poppy" | "poppy" => Ok(preset_red_poppy()),
-        "orchid" | "phalaenopsis" => Ok(preset_orchid()),
-        "peony_bush" | "peony" => Ok(preset_peony_bush()),
-        "meadow_grass" | "grass" => Ok(preset_meadow_grass()),
-        "wheat_field" | "wheat" => Ok(preset_wheat_field()),
-        "pampas_grass" | "pampas" => Ok(preset_pampas_grass()),
-        "cattail_reed" | "cattail" | "reed" | "bulrush" => Ok(preset_cattail_reed()),
-        "basil_herb" | "basil" => Ok(preset_basil_herb()),
-        "rosemary_herb" | "rosemary" => Ok(preset_rosemary_herb()),
-        "monstera" | "monstera_deliciosa" => Ok(preset_monstera()),
-        "aloe_vera" | "aloe" | "succulent" => Ok(preset_aloe_vera()),
-        "snake_plant" | "sansevieria" => Ok(preset_snake_plant()),
-        "tomato_plant" | "tomato" => Ok(preset_tomato_plant()),
-        "pumpkin_vine" | "pumpkin" => Ok(preset_pumpkin_vine()),
-        "corn_stalk" | "corn" | "maize" => Ok(preset_corn_stalk()),
-        "cabbage_patch" | "cabbage" => Ok(preset_cabbage_patch()),
-        "carrot_plant" | "carrot" => Ok(preset_carrot_plant()),
-        "strawberry_patch" | "strawberry" => Ok(preset_strawberry_patch()),
-        "wisteria_tree" | "wisteria" => Ok(preset_wisteria_tree()),
-        "ivy_oak" | "ivy_tree" => Ok(preset_ivy_oak()),
-        "jungle_liana" | "liana" | "liana_tree" => Ok(preset_jungle_liana()),
-        "hanging_ivy" | "ivy_curtain" | "ivy" => Ok(preset_hanging_ivy()),
-        "bramble_vine" | "bramble" | "creeper" | "vine" => Ok(preset_bramble_vine()),
-        "stump" => Ok(preset_stump()),
-        "branch_only" | "branch" => Ok(preset_branch_only()),
-        _ => Err(format!("Unknown preset '{name}'. Available: {:?}", PRESET_NAMES)),
-    }
-}
-
-/// Return species recipes `(preset_name, role_tag, scale_mult, seed_offset)` for a cohesive biome pack.
-pub fn biome_species_recipes(biome: &str) -> Result<Vec<(&'static str, &'static str, f32, u32)>, String> {
-    match biome.trim().to_ascii_lowercase().as_str() {
-        "temperate_forest" | "forest" => Ok(vec![
-            ("oak", "hero", 1.15, 11),
-            ("birch", "medium", 1.0, 23),
-            ("maple", "medium", 0.95, 37),
-            ("oak", "sapling", 0.55, 53),
-            ("bush", "understory", 0.9, 71),
-            ("dead_tree", "snag", 0.85, 89),
-        ]),
-        "japanese_garden" | "japan" | "sakura" => Ok(vec![
-            ("sakura", "hero", 1.10, 14),
-            ("autumn_maple", "accent", 0.95, 29),
-            ("bonsai", "sculpted", 1.0, 41),
-            ("bamboo", "grove", 1.05, 59),
-            ("willow", "waterside", 0.90, 73),
-            ("bush", "moss_shrub", 0.75, 97),
-        ]),
-        "boreal_taiga" | "taiga" | "conifer" => Ok(vec![
-            ("spruce", "hero", 1.20, 17),
-            ("fir", "tall", 1.10, 31),
-            ("pine", "medium", 1.0, 47),
-            ("spruce", "young", 0.58, 61),
-            ("stump", "detail", 1.0, 79),
-            ("dead_tree", "snag", 0.9, 101),
-        ]),
-        "savanna_desert" | "savanna" => Ok(vec![
-            ("acacia", "hero", 1.12, 19),
-            ("baobab", "ancient", 1.05, 35),
-            ("acacia", "small", 0.72, 51),
-            ("dead_tree", "bleached", 0.80, 67),
-            ("bush", "scrub", 0.85, 83),
-        ]),
-        "tropical_jungle" | "jungle" | "tropical" => Ok(vec![
-            ("palm", "hero", 1.15, 13),
-            ("palm", "leaning", 0.88, 27),
-            ("bamboo", "tall", 1.10, 43),
-            ("tropical_fern", "understory", 1.0, 57),
-            ("bush", "foliage", 1.15, 77),
-        ]),
-        "winter_alpine" | "winter" | "alpine" => Ok(vec![
-            ("alpine_pine", "hero", 1.15, 21),
-            ("spruce", "snowy", 0.95, 39),
-            ("birch", "winter", 0.90, 55),
-            ("dead_tree", "frost_snag", 0.85, 75),
-            ("stump", "snow_stump", 1.0, 93),
-        ]),
-        "flower_meadow" | "meadow" | "garden" | "flowers" => Ok(vec![
-            ("wildflower_meadow", "centerpiece", 1.15, 11),
-            ("sunflower", "tall_accent", 1.05, 23),
-            ("lavender_clump", "border", 1.0, 37),
-            ("rose_bush", "flowering_shrub", 1.0, 53),
-            ("hydrangea_bush", "bloom_mound", 0.95, 71),
-            ("apple_blossom", "orchard_canopy", 0.90, 89),
-        ]),
-        "overgrown_ruins" | "ruins" | "vines" | "overgrown" => Ok(vec![
-            ("ivy_oak", "ancient_ivy", 1.10, 13),
-            ("wisteria_tree", "draped_hero", 1.0, 29),
-            ("jungle_liana", "canopy_liana", 1.0, 47),
-            ("hanging_ivy", "wall_curtain", 1.05, 61),
-            ("bramble_vine", "ground_briar", 1.0, 79),
-            ("dead_tree", "ruin_snag", 0.88, 97),
-        ]),
-        "kitchen_garden" | "garden_crops" | "vegetables" | "veggies" => Ok(vec![
-            ("tomato_plant", "staked_tomato", 1.05, 11),
-            ("pumpkin_vine", "sprawling_pumpkin", 1.0, 23),
-            ("corn_stalk", "tall_maize", 1.05, 37),
-            ("cabbage_patch", "brassica_row", 1.0, 53),
-            ("carrot_plant", "root_bed", 1.0, 71),
-            ("strawberry_patch", "berry_border", 1.0, 89),
-            ("basil_herb", "culinary_basil", 1.0, 103),
-            ("rosemary_herb", "woody_rosemary", 1.0, 119),
-        ]),
-        "wild_grassland" | "grassland" | "prairie" | "steppe" => Ok(vec![
-            ("meadow_grass", "tussock", 1.10, 17),
-            ("wheat_field", "golden_grain", 1.05, 31),
-            ("pampas_grass", "plume_hero", 1.0, 47),
-            ("cattail_reed", "marsh_edge", 1.0, 61),
-            ("red_poppy", "scarlet_accent", 1.05, 79),
-            ("wildflower_meadow", "meadow_blooms", 1.0, 97),
-            ("sunflower", "tall_helianthus", 0.95, 113),
-        ]),
-        _ => Err(format!("Unknown biome '{biome}'. Available: {:?}", BIOME_NAMES)),
-    }
-}
+use super::{proc_tex_set, tex_set};
 
 pub fn preset_spruce() -> TreeProject {
     let mut p = TreeProject::default();
@@ -1055,7 +654,7 @@ pub fn preset_tropical_fern() -> TreeProject {
 }
 
 // =========================================================================
-// v0.6.0 -> v0.7.0 BOTANICAL OVERHAUL — BUSHES, 3D FLOWERS, & 3D VINES
+// v0.6.0 -> v0.7.0 BOTANICAL OVERHAUL â€” BUSHES, 3D FLOWERS, & 3D VINES
 // =========================================================================
 
 pub fn preset_rose_bush() -> TreeProject {
@@ -1415,86 +1014,130 @@ pub fn preset_lavender_clump() -> TreeProject {
 pub fn preset_sunflower() -> TreeProject {
     let mut p = TreeProject::default();
     p.name = "Sunflower".into();
-    p.general.global_tree_scale = 200.0;
+    p.general.global_tree_scale = 190.0;
     p.general.seed = 83;
     let stalk_tex = proc_tex_set("proc://bark/vine_green");
+    let petal_tex = proc_tex_set("proc://flower/petal_velvet_veined");
 
-    p.trunks[0] = TrunkGenerator {
-        name: "1) Sunflower Stalks".into(),
-        count: 4,
-        sides: 9,
-        segments: 16,
-        length: 92.0,
-        radius: 8.5,
-        radius_curve: Curve::linear(1.0, 0.52),
-        length_mode: DistributionMode::Randomize,
-        bend_min: 14.0,
-        bend_max: 28.0, // Graceful heavy flower-head neck nod!
-        turn_min: -18.0,
-        turn_max: 18.0,
-        position_randomize: 195.0, // Spread apart so flower heads never collide in one clump!
-        base_flare: 12.0,
-        bark_color: [0.28, 0.48, 0.16],
-        texture: stalk_tex.clone(),
-        ..TrunkGenerator::default()
-    };
+    // Layer 0: 1 dominant majestic hero central sunflower stalk + Layer 1: 2 well-separated staggered companion stalks
+    p.trunks = vec![
+        TrunkGenerator {
+            name: "1) Hero Central Sunflower Stalk".into(),
+            count: 1,
+            sides: 10,
+            segments: 16,
+            length: 92.0,
+            radius: 9.5,
+            radius_curve: Curve::linear(1.0, 0.54),
+            crinkliness: 6.0,
+            bend_min: 6.0,
+            bend_max: 12.0,
+            turn_min: -8.0,
+            turn_max: 8.0,
+            offset: [0.0, 0.0, 0.0],
+            base_flare: 14.0,
+            end_segment: EndCapMode::Tapered,
+            bark_color: [0.32, 0.46, 0.18],
+            texture: stalk_tex.clone(),
+            ..TrunkGenerator::default()
+        },
+        TrunkGenerator {
+            name: "2) Staggered Companion Stalks".into(),
+            count: 2,
+            sides: 10,
+            segments: 16,
+            length: 78.0,
+            length_mode: DistributionMode::Decrease,
+            radius: 8.2,
+            radius_curve: Curve::linear(1.0, 0.54),
+            crinkliness: 6.5,
+            bend_min: 14.0,
+            bend_max: 24.0,
+            turn_min: -16.0,
+            turn_max: 16.0,
+            position_randomize: 145.0,
+            base_flare: 12.0,
+            end_segment: EndCapMode::Tapered,
+            bark_color: [0.32, 0.46, 0.18],
+            texture: stalk_tex,
+            ..TrunkGenerator::default()
+        },
+    ];
+    // Disable side stub branches so NO secondary head ever collides into a main sunflower head
+    p.branches[0].count = 0;
 
-    p.branches[0] = BranchGenerator {
-        name: "1) Side Flower Stems".into(),
-        count: 2,
-        sides: 6,
-        segments: 7,
-        length: 34.0, // Clear outward reach well below main heads (ZERO bloom clipping!)
-        position_min: 52.0,
-        position_max: 70.0,
-        pitch: 56.0,
-        seek_sun: 20.0,
-        bark_color: [0.30, 0.52, 0.18],
-        texture: stalk_tex,
-        ..BranchGenerator::default()
-    };
-
+    // Large curved deeply rugose cordate stalk leaves strictly clamped to 14..64% well clear of every bloom
     p.leaves[0] = LeafGenerator {
-        name: "1) Cordate Stalk Leaves".into(),
-        count: 42,
-        length: 26.0,
-        width: 24.0,
+        name: "1) Broad Rough Cordate Stalk Leaves".into(),
+        count: 48,
+        sides: 4,
+        segments: 5,
+        length: 34.0,
+        width: 30.0,
+        noise: 16.0,
+        bend: 34.0,
+        fold: 18.0,
+        gravity: 22.0,
+        seek_sun: 0.0,
+        prune_overlap: 10.0,
+        back_faces: BackFaceMode::DoubleSided,
         attachment: AttachmentTarget::Trunk,
-        position_min: 16.0,
-        position_max: 84.0,
+        attachment_layer: 99,
+        position_mode: PositionMode::Step,
+        position_min: 14.0,
+        position_max: 64.0,
         pitch: 58.0,
-        bend: 24.0,
+        pitch_variance: 14.0,
+        yaw_variance: 180.0,
+        roll: -90.0,
+        roll_variance: 22.0,
         color_set_name: String::new(),
-        color_tint: [0.28, 0.52, 0.18],
+        color_tint: [0.68, 0.78, 0.62],
         texture: proc_tex_set("proc://leaf/sunflower_cordate"),
         ..LeafGenerator::default()
     };
 
-    let mut heads = LeafGenerator::preset_flower(1);
-    heads.name = "2) Main Sunflowers (3D)".into();
-    heads.attachment = AttachmentTarget::Trunk;
-    heads.count = 4;
-    heads.length = 26.0;
-    heads.width = 26.0;
-    heads.position_mode = PositionMode::Step;
-    heads.position_min = 98.0;
-    heads.position_max = 100.0;
-    heads.color_tint = [0.99, 0.78, 0.08];
-    heads.flower_style = FlowerStyle::Sunflower;
-    heads.flower_petals = 18;
-    heads.flower_core_color = [0.22, 0.12, 0.06];
+    // 1 giant dominant hero sunflower capitulum atop central stalk (layer 0)
+    let mut hero_head = LeafGenerator::preset_flower(1);
+    hero_head.name = "2) Hero Central Sunflower (3D)".into();
+    hero_head.attachment = AttachmentTarget::Trunk;
+    hero_head.attachment_layer = 0;
+    hero_head.count = 1;
+    hero_head.length = 44.0;
+    hero_head.width = 44.0;
+    hero_head.noise = 0.0;
+    hero_head.position_mode = PositionMode::Step;
+    hero_head.position_min = 99.0;
+    hero_head.position_max = 100.0;
+    hero_head.pitch = 62.0;
+    hero_head.pitch_variance = 8.0;
+    hero_head.color_tint = [1.0, 0.82, 0.08];
+    hero_head.flower_style = FlowerStyle::Sunflower;
+    hero_head.flower_petals = 20;
+    hero_head.flower_core_color = [0.16, 0.08, 0.03];
+    hero_head.texture = petal_tex.clone();
 
-    let mut side_heads = heads.clone();
-    side_heads.name = "3) Side Blooms (3D)".into();
-    side_heads.attachment = AttachmentTarget::Branch;
-    side_heads.count = 2;
-    side_heads.length = 16.0;
-    side_heads.width = 16.0;
-    side_heads.position_min = 96.0;
-    side_heads.position_max = 100.0;
+    // 2 smaller differently angled companion heads cleanly separated on staggered companion stalks (layer 1)
+    let mut companion_heads = hero_head.clone();
+    companion_heads.name = "3) Companion Sunflower Blooms (3D)".into();
+    companion_heads.seed = 37;
+    companion_heads.attachment = AttachmentTarget::Trunk;
+    companion_heads.attachment_layer = 1;
+    companion_heads.count = 2;
+    companion_heads.length = 34.0;
+    companion_heads.width = 34.0;
+    companion_heads.noise = 8.0;
+    companion_heads.position_min = 99.0;
+    companion_heads.position_max = 100.0;
+    companion_heads.pitch = 60.0;
+    companion_heads.pitch_variance = 18.0;
+    companion_heads.yaw_variance = 55.0;
+    companion_heads.color_tint = [1.0, 0.82, 0.08];
+    companion_heads.texture = petal_tex;
 
-    p.leaves.push(heads);
-    p.leaves.push(side_heads);
+    p.leaves.push(hero_head);
+    p.leaves.push(companion_heads);
+    p.macro_env.leaf_normal_transfer = 0.50;
     p
 }
 
@@ -1912,7 +1555,7 @@ pub fn preset_hanging_ivy() -> TreeProject {
     drape.crinkliness = 36.0;
     drape.leaves_per_vine = 24;
     drape.leaf_size_m = 0.22;
-    drape.flowers_per_vine = 0; // Authentic Hedera helix ivy — zero foreign daisies!
+    drape.flowers_per_vine = 0; // Authentic Hedera helix ivy â€” zero foreign daisies!
     drape.stem_color = [0.24, 0.38, 0.16];
     drape.leaf_color = [0.20, 0.46, 0.18];
     drape.leaf_texture = proc_tex_set("proc://leaf/ivy_heart");
@@ -1994,7 +1637,7 @@ pub fn preset_bramble_vine() -> TreeProject {
 }
 
 // =========================================================================
-// v0.7.0 BOTANICAL EXPANSION — GRASSES, HERBS, FLOWERS, HOUSEPLANTS & VEGETABLES (18 NEW SPECIES)
+// v0.7.0 BOTANICAL EXPANSION â€” GRASSES, HERBS, FLOWERS, HOUSEPLANTS & VEGETABLES (18 NEW SPECIES)
 // =========================================================================
 
 pub fn preset_meadow_grass() -> TreeProject {
@@ -2457,64 +2100,133 @@ pub fn preset_red_poppy() -> TreeProject {
 pub fn preset_orchid() -> TreeProject {
     let mut p = TreeProject::default();
     p.name = "Orchid".into();
-    p.general.global_tree_scale = 72.0;
+    p.general.global_tree_scale = 74.0;
     p.general.seed = 243;
     let stem_tex = proc_tex_set("proc://bark/vine_green");
+    let petal_tex = proc_tex_set("proc://flower/petal_orchid_speckled");
 
-    p.trunks[0] = TrunkGenerator {
-        name: "1) Arching Orchid Spikes".into(),
-        count: 2,
-        sides: 7,
-        segments: 14,
-        length: 88.0,
-        radius: 4.0,
-        radius_curve: Curve::linear(1.0, 0.38),
-        bend_min: 38.0,
-        bend_max: 54.0, // Graceful forward waterfall arch on BOTH spikes (no flagpole!)
-        turn_min: -18.0,
-        turn_max: 18.0,
-        position_randomize: 14.0,
-        base_flare: 0.0,
-        bark_color: [0.20, 0.42, 0.17],
-        texture: stem_tex,
-        ..TrunkGenerator::default()
-    };
+    // Layer 0: 1 graceful arching primary Phalaenopsis flower spike + Layer 1: 1 shorter well-offset companion spike
+    // Diverging left/right arcs ensure the two spikes NEVER cross in camera view or clip through any petal,
+    // and blunt Caped stem apices (radius 0.58) avoid any artificial grass-blade needle tip!
+    p.trunks = vec![
+        TrunkGenerator {
+            name: "1) Primary Arching Phalaenopsis Spike".into(),
+            count: 1,
+            sides: 10,
+            segments: 26,
+            length: 72.0,
+            radius: 4.0,
+            radius_curve: Curve::linear(1.0, 0.58),
+            crinkliness: 2.5,
+            bend_min: 34.0,
+            bend_max: 42.0,
+            bend_curve: Curve::linear(0.20, 1.0),
+            turn_min: 6.0,
+            turn_max: 12.0,
+            gravity: 18.0,
+            offset: [0.0, 0.0, 0.0],
+            base_flare: 0.0,
+            end_segment: EndCapMode::Caped,
+            bark_color: [0.16, 0.30, 0.11],
+            texture: stem_tex.clone(),
+            ..TrunkGenerator::default()
+        },
+        TrunkGenerator {
+            name: "2) Offset Companion Phalaenopsis Spike".into(),
+            count: 1,
+            sides: 10,
+            segments: 24,
+            length: 62.0,
+            radius: 3.6,
+            radius_curve: Curve::linear(1.0, 0.58),
+            crinkliness: 2.5,
+            bend_min: 28.0,
+            bend_max: 36.0,
+            bend_curve: Curve::linear(0.20, 1.0),
+            turn_min: -24.0,
+            turn_max: -16.0,
+            gravity: 14.0,
+            offset: [-14.0, 0.0, -8.0],
+            base_flare: 0.0,
+            end_segment: EndCapMode::Caped,
+            bark_color: [0.16, 0.30, 0.11],
+            texture: stem_tex,
+            ..TrunkGenerator::default()
+        },
+    ];
     p.branches[0].count = 0;
 
+    // 5 thick arching leathery basal Phalaenopsis strap leaves with asymmetric natural droop
     p.leaves[0] = LeafGenerator {
-        name: "1) Fleshy Orchid Strap Leaves".into(),
-        count: 6,
-        sides: 2,
-        segments: 4,
-        length: 36.0,
-        width: 24.0,
+        name: "1) Arching Leathery Basal Orchid Leaves".into(),
+        count: 5,
+        sides: 4,
+        segments: 7,
+        length: 38.0,
+        width: 15.0,
+        noise: 18.0,
         back_faces: BackFaceMode::DoubleSided,
         attachment: AttachmentTarget::Trunk,
+        attachment_layer: 0,
+        position_mode: PositionMode::Step,
         position_min: 2.0,
-        position_max: 12.0,
-        pitch: 74.0,
-        bend: 36.0,
-        fold: 16.0,
+        position_max: 9.0,
+        pitch: 56.0,
+        pitch_variance: 18.0,
+        yaw_variance: 180.0,
+        roll: -90.0,
+        roll_variance: 20.0,
+        bend: 44.0,
+        fold: 22.0,
+        gravity: 12.0,
+        seek_sun: 0.0,
         color_set_name: String::new(),
-        color_tint: [0.16, 0.42, 0.16],
-        texture: proc_tex_set("proc://leaf/orchid_strap"), // Smooth glossy fleshy oval Phalaenopsis leaves!
+        color_tint: [0.22, 0.42, 0.16],
+        texture: proc_tex_set("proc://leaf/orchid_strap"),
         ..LeafGenerator::default()
     };
 
-    let mut blooms = LeafGenerator::preset_flower(1);
-    blooms.name = "2) Moth Orchids (3D)".into();
-    blooms.attachment = AttachmentTarget::Trunk;
-    blooms.count = 8; // 4 well-spaced 3D blooms per arching spike (no pancake kebab!)
-    blooms.length = 17.5;
-    blooms.width = 17.5;
-    blooms.position_mode = PositionMode::Step;
-    blooms.position_min = 56.0;
-    blooms.position_max = 98.0;
-    blooms.color_tint = [0.97, 0.94, 0.98];
-    blooms.flower_style = FlowerStyle::Orchid;
-    blooms.flower_petals = 5;
-    blooms.flower_core_color = [0.82, 0.12, 0.46];
-    p.leaves.push(blooms);
+    // 4 well-spaced pure-white cascading moth blooms along the upper arc of primary spike (ZERO petal overlap!)
+    let mut primary_blooms = LeafGenerator::preset_flower(1);
+    primary_blooms.name = "2) Primary Cascading Moth Orchids (3D)".into();
+    primary_blooms.attachment = AttachmentTarget::Trunk;
+    primary_blooms.attachment_layer = 0;
+    primary_blooms.count = 4;
+    primary_blooms.length = 23.0;
+    primary_blooms.width = 23.0;
+    primary_blooms.noise = 8.0;
+    primary_blooms.position_mode = PositionMode::Step;
+    primary_blooms.position_min = 44.0;
+    primary_blooms.position_max = 100.0;
+    primary_blooms.pitch = 74.0;
+    primary_blooms.pitch_variance = 8.0;
+    primary_blooms.yaw = 0.0;
+    primary_blooms.yaw_variance = 22.0;
+    primary_blooms.color_tint = [1.0, 0.99, 1.0];
+    primary_blooms.flower_style = FlowerStyle::Orchid;
+    primary_blooms.flower_petals = 5;
+    primary_blooms.flower_core_color = [0.78, 0.05, 0.34];
+    primary_blooms.texture = petal_tex.clone();
+
+    // 3 cascading companion blooms cleanly spaced to the tip & angled slightly toward camera
+    let mut companion_blooms = primary_blooms.clone();
+    companion_blooms.name = "3) Companion Cascading Moth Orchids (3D)".into();
+    companion_blooms.seed = 41;
+    companion_blooms.attachment_layer = 1;
+    companion_blooms.count = 3;
+    companion_blooms.length = 20.0;
+    companion_blooms.width = 20.0;
+    companion_blooms.position_min = 52.0;
+    companion_blooms.position_max = 100.0;
+    companion_blooms.pitch = 68.0;
+    companion_blooms.yaw = 15.0;
+    companion_blooms.yaw_variance = 25.0;
+    companion_blooms.texture = petal_tex;
+
+    p.leaves.push(primary_blooms);
+    p.leaves.push(companion_blooms);
+
+    p.macro_env.leaf_normal_transfer = 0.36;
     p
 }
 
@@ -2593,79 +2305,166 @@ pub fn preset_peony_bush() -> TreeProject {
 pub fn preset_monstera() -> TreeProject {
     let mut p = TreeProject::default();
     p.name = "Monstera".into();
-    p.general.global_tree_scale = 125.0;
+    p.general.global_tree_scale = 128.0;
     p.general.seed = 255;
-    let stem_tex = proc_tex_set("proc://bark/vine_green");
+    let petiole_tex = proc_tex_set("proc://bark/vine_green");
+    let leaf_tex = proc_tex_set("proc://leaf/monstera_fenestrated");
 
+    // Compact, curved, ringed climbing woody-green Monstera deliciosa rhizome clothed in petioles
     p.trunks[0] = TrunkGenerator {
-        name: "1) Climbing Stem".into(),
+        name: "1) Ringed Climbing Rhizome".into(),
         count: 1,
-        sides: 8,
-        segments: 10,
-        length: 44.0,
-        radius: 16.0,
-        radius_curve: Curve::linear(1.0, 0.72),
-        bend_min: -12.0,
-        bend_max: 16.0,
-        bellow: 12.0,
+        sides: 10,
+        segments: 12,
+        length: 28.0,
+        radius: 22.0,
+        radius_curve: Curve::linear(1.0, 0.62),
+        crinkliness: 7.0,
+        bend_min: 18.0,
+        bend_max: 32.0,
+        turn_min: -12.0,
+        turn_max: 12.0,
+        bellow: 18.0,
         bellow_freq: 8.0,
-        base_flare: 12.0,
-        bark_color: [0.20, 0.44, 0.18],
-        texture: stem_tex.clone(),
+        base_flare: 8.0,
+        end_segment: EndCapMode::Caped,
+        bark_color: [0.11, 0.24, 0.08],
+        texture: petiole_tex.clone(),
         ..TrunkGenerator::default()
     };
 
-    p.branches[0] = BranchGenerator {
-        name: "1) Sturdy Arching Petioles".into(),
-        count: 14,
-        sides: 6,
-        segments: 9,
-        length: 58.0,
-        radius: 54.0, // Sturdy fleshy Monstera petioles (no razor-thin wire stems!)
-        position_mode: PositionMode::Step,
-        position_min: 6.0,
-        position_max: 96.0,
-        pitch: 52.0,
-        yaw_increment: 137.5,
-        gravity: 18.0,
-        seek_sun: 22.0,
-        bark_color: [0.20, 0.44, 0.17],
-        texture: stem_tex,
-        ..BranchGenerator::default()
-    };
+    // Layer 0: 9 stout staggered arching outer petioles; Layer 1: 4 upper inner juvenile petioles
+    // Rich natural asymmetry in height, pitch, bend, and turn (ZERO toothpick aerial root spikes!)
+    p.branches = vec![
+        BranchGenerator {
+            name: "1) Stout Arching Outer Petioles".into(),
+            count: 9,
+            sides: 8,
+            segments: 10,
+            length: 64.0,
+            length_mode: DistributionMode::Randomize,
+            length_curve: Curve::linear(1.0, 0.72),
+            radius_inherit: false,
+            radius: 15.0,
+            radius_curve: Curve::linear(1.0, 0.56),
+            end_segment: EndCapMode::Caped,
+            position_mode: PositionMode::Step,
+            position_min: 6.0,
+            position_max: 96.0,
+            pitch: 50.0,
+            pitch_curve: Curve::linear(1.0, 0.44),
+            yaw: 0.0,
+            yaw_increment: 137.5,
+            bend_min: -14.0,
+            bend_max: 24.0,
+            turn_min: -16.0,
+            turn_max: 16.0,
+            gravity: 14.0,
+            seek_sun: 22.0,
+            crinkliness: 6.5,
+            bark_color: [0.12, 0.28, 0.09],
+            texture: petiole_tex.clone(),
+            ..BranchGenerator::default()
+        },
+        BranchGenerator {
+            name: "2) Inner Juvenile Petioles".into(),
+            count: 4,
+            sides: 7,
+            segments: 9,
+            length: 48.0,
+            length_mode: DistributionMode::Randomize,
+            length_curve: Curve::linear(1.0, 0.78),
+            radius_inherit: false,
+            radius: 11.5,
+            radius_curve: Curve::linear(1.0, 0.56),
+            end_segment: EndCapMode::Caped,
+            position_mode: PositionMode::Step,
+            position_min: 46.0,
+            position_max: 98.0,
+            pitch: 28.0,
+            pitch_curve: Curve::linear(1.0, 0.46),
+            yaw: 68.75,
+            yaw_increment: 137.5,
+            bend_min: -12.0,
+            bend_max: 18.0,
+            turn_min: -14.0,
+            turn_max: 14.0,
+            gravity: 8.0,
+            seek_sun: 26.0,
+            crinkliness: 5.5,
+            bark_color: [0.18, 0.36, 0.11],
+            texture: petiole_tex,
+            ..BranchGenerator::default()
+        },
+    ];
 
+    // 9 massive, deeply corrugated, asymmetric fenestrated Monstera blades angled steeply toward camera/sky
     p.leaves[0] = LeafGenerator {
-        name: "1) Fenestrated Monstera Leaves".into(),
-        count: 14,
-        sides: 3,
-        segments: 4, // Smoothly curved 3D midrib fold & downward tip arch (zero flat ping-pong paddles!)
-        length: 48.0,
-        width: 44.0,
-        bend: 34.0,
-        fold: 22.0,
+        name: "1) Massive Fenestrated Monstera Blades".into(),
+        count: 9,
+        sides: 6,
+        segments: 8,
+        length: 72.0,
+        width: 68.0,
+        noise: 24.0,
+        bend: 38.0,
+        fold: 26.0,
+        gravity: 10.0,
+        seek_sun: 12.0,
+        prune_overlap: 0.0,
         back_faces: BackFaceMode::DoubleSided,
         attachment: AttachmentTarget::Branch,
+        attachment_layer: 0,
         position_mode: PositionMode::Step,
-        position_min: 95.0,
+        position_min: 99.0,
         position_max: 100.0,
-        pitch: 62.0, // Outward horizontal sun-catching tilt!
+        pitch: 50.0,
+        pitch_variance: 24.0,
+        yaw: 180.0,
+        yaw_variance: 36.0,
+        roll: -90.0,
+        roll_variance: 34.0,
         color_set_name: String::new(),
-        color_tint: [0.16, 0.46, 0.18],
-        texture: proc_tex_set("proc://leaf/monstera_fenestrated"),
+        color_tint: [0.88, 0.96, 0.86],
+        texture: leaf_tex.clone(),
         ..LeafGenerator::default()
     };
 
-    let mut aerial = VineGenerator::preset_hanging_moss(0);
-    aerial.name = "1) Aerial Roots".into();
-    aerial.count = 4;
-    aerial.length_m = 0.62;
-    aerial.radius_mm = 8.0;
-    aerial.crinkliness = 24.0;
-    aerial.leaves_per_vine = 0;
-    aerial.flowers_per_vine = 0;
-    aerial.stem_color = [0.42, 0.32, 0.20];
-    aerial.stem_texture = proc_tex_set("proc://bark/beech_smooth");
-    p.vines = vec![aerial];
+    // 4 smaller brighter fresh chartreuse juvenile inner leaves on upper inner tier (layer 1)
+    let juvenile_leaves = LeafGenerator {
+        name: "2) Fresh Chartreuse Juvenile Inner Leaves".into(),
+        seed: 31,
+        count: 4,
+        sides: 6,
+        segments: 8,
+        length: 50.0,
+        width: 46.0,
+        noise: 24.0,
+        bend: 36.0,
+        fold: 26.0,
+        gravity: 6.0,
+        seek_sun: 18.0,
+        prune_overlap: 0.0,
+        back_faces: BackFaceMode::DoubleSided,
+        attachment: AttachmentTarget::Branch,
+        attachment_layer: 1,
+        position_mode: PositionMode::Step,
+        position_min: 99.0,
+        position_max: 100.0,
+        pitch: 44.0,
+        pitch_variance: 24.0,
+        yaw: 180.0,
+        yaw_variance: 36.0,
+        roll: -90.0,
+        roll_variance: 34.0,
+        color_set_name: String::new(),
+        color_tint: [0.96, 1.0, 0.80],
+        texture: leaf_tex,
+        ..LeafGenerator::default()
+    };
+    p.leaves.push(juvenile_leaves);
+    p.vines.clear();
+    p.macro_env.leaf_normal_transfer = 0.42;
     p
 }
 
@@ -2770,121 +2569,121 @@ pub fn preset_tomato_plant() -> TreeProject {
     p.general.global_tree_scale = 145.0;
     p.general.seed = 273;
     let stem_tex = proc_tex_set("proc://bark/vine_green");
-    let stake_tex = proc_tex_set("proc://bark/wood_pergola");
 
-    // Layer 0 = indeterminate tomato main stems; Layer 1 = straight wooden garden stake
-    p.trunks = vec![
-        TrunkGenerator {
-            name: "1) Tomato Vines".into(),
-            count: 2,
-            sides: 8,
-            segments: 14,
-            length: 88.0,
-            radius: 9.0,
-            radius_curve: Curve::linear(1.0, 0.45),
-            crinkliness: 12.0,
-            bend_min: -18.0,
-            bend_max: 18.0,
-            turn_min: -16.0,
-            turn_max: 16.0,
-            position_randomize: 24.0,
-            base_flare: 8.0,
-            bark_color: [0.24, 0.48, 0.18],
-            texture: stem_tex.clone(),
-            ..TrunkGenerator::default()
-        },
-        TrunkGenerator {
-            name: "2) Garden Stake".into(),
-            count: 1,
-            sides: 8,
-            segments: 6,
-            length: 98.0,
-            radius: 7.5,
-            radius_curve: Curve::constant(1.0),
-            bend_min: 0.0,
-            bend_max: 0.0,
-            turn_min: 0.0,
-            turn_max: 0.0,
-            crinkliness: 1.0,
-            offset: [6.0, 0.0, -5.0],
-            base_flare: 0.0,
-            end_segment: EndCapMode::Caped,
-            bark_color: [0.58, 0.46, 0.28],
-            texture: stake_tex,
-            ..TrunkGenerator::default()
-        },
-    ];
+    // Organically twisting fuzzy green tomato vines with gentle Caped tips (ZERO razor needle spikes!)
+    p.trunks = vec![TrunkGenerator {
+        name: "1) Twisting Fuzzy Tomato Vines".into(),
+        count: 3,
+        sides: 8,
+        segments: 16,
+        length: 84.0,
+        length_mode: DistributionMode::Randomize,
+        radius: 6.8,
+        radius_curve: Curve::linear(1.0, 0.45),
+        crinkliness: 16.0,
+        bend_min: -26.0,
+        bend_max: 26.0,
+        turn_min: -22.0,
+        turn_max: 22.0,
+        position_randomize: 44.0,
+        base_flare: 8.0,
+        end_segment: EndCapMode::Caped,
+        bark_color: [0.24, 0.44, 0.16],
+        texture: stem_tex.clone(),
+        ..TrunkGenerator::default()
+    }];
 
+    // Compact fruiting shoots tucked inside foliage canopy with Caped tips (no bare protruding spikes!)
     p.branches[0] = BranchGenerator {
-        name: "1) Fruiting Trusses".into(),
+        name: "1) Fruiting Tomato Shoots".into(),
         attachment: AttachmentTarget::Trunk,
-        attachment_layer: 0, // Strictly on green tomato stems, never on wooden stake!
-        count: 20,
+        attachment_layer: 0,
+        count: 22,
         sides: 5,
-        segments: 7,
-        length: 46.0,
+        segments: 8,
+        length: 38.0,
+        length_mode: DistributionMode::Randomize,
+        length_curve: Curve::linear(1.0, 0.58),
+        radius: 58.0,
+        radius_curve: Curve::linear(1.0, 0.45),
+        end_segment: EndCapMode::Caped,
+        position_mode: PositionMode::Random,
         position_min: 18.0,
-        position_max: 94.0,
+        position_max: 92.0,
         pitch: 62.0,
-        gravity: 16.0,
+        pitch_curve: Curve::linear(1.0, 0.55),
+        yaw_increment: 137.5,
+        gravity: 18.0,
         seek_sun: 14.0,
-        bark_color: [0.24, 0.48, 0.18],
+        crinkliness: 12.0,
+        bark_color: [0.24, 0.44, 0.16],
         texture: stem_tex,
         ..BranchGenerator::default()
     };
 
+    // Lush crinkled 3D curved curling pinnate tomato foliage clothing every shoot tip cleanly
     p.leaves[0] = LeafGenerator {
-        name: "1) Pinnate Tomato Leaves".into(),
-        count: 120,
-        length: 34.0,
+        name: "1) Crinkled Curling Pinnate Tomato Foliage".into(),
+        count: 56,
+        sides: 3,
+        segments: 5,
+        length: 36.0,
         width: 28.0,
-        pitch: 66.0,
-        bend: 28.0,
-        prune_overlap: 16.0,
-        back_faces: BackFaceMode::CrossQuad,
+        noise: 20.0,
+        crinkliness: 14.0,
+        pitch: 62.0,
+        pitch_variance: 22.0,
+        roll: -90.0,
+        roll_variance: 32.0,
+        bend: 38.0,
+        fold: 24.0,
+        gravity: 16.0,
+        seek_sun: 10.0,
+        prune_overlap: 10.0,
+        back_faces: BackFaceMode::DoubleSided,
         attachment: AttachmentTarget::Branch,
-        position_min: 10.0,
-        position_max: 94.0,
+        position_min: 12.0,
+        position_max: 100.0,
         color_set_name: String::new(),
-        color_tint: [0.22, 0.46, 0.16],
+        color_tint: [0.68, 0.84, 0.56],
         texture: proc_tex_set("proc://leaf/tomato_pinnate"),
         ..LeafGenerator::default()
     };
 
+    // Subtle tiny drooping 5-petal yellow tomato blossoms tucked cleanly at upper shoot tips (86..98%)
     let mut blossoms = LeafGenerator::preset_flower(1);
-    blossoms.name = "2) Yellow Star Blossoms (3D)".into();
-    blossoms.count = 8;
-    blossoms.length = 7.5;
-    blossoms.width = 7.5;
-    blossoms.position_min = 70.0;
+    blossoms.name = "2) Small Yellow Tomato Blossoms (3D)".into();
+    blossoms.attachment = AttachmentTarget::Branch;
+    blossoms.count = 6;
+    blossoms.length = 6.0;
+    blossoms.width = 6.0;
+    blossoms.position_mode = PositionMode::Random;
+    blossoms.position_min = 86.0;
     blossoms.position_max = 98.0;
-    blossoms.color_tint = [0.98, 0.86, 0.16];
-    blossoms.flower_style = FlowerStyle::Daisy;
+    blossoms.pitch = 115.0;
+    blossoms.pitch_variance = 18.0;
+    blossoms.color_tint = [0.98, 0.84, 0.08];
+    blossoms.flower_style = FlowerStyle::Bell;
     blossoms.flower_petals = 5;
-    blossoms.flower_core_color = [0.88, 0.68, 0.10];
+    blossoms.flower_core_color = [0.84, 0.64, 0.04];
+    blossoms.texture = proc_tex_set("proc://flower/petal_velvet_veined");
     p.leaves.push(blossoms);
 
-    let mut ripe = MeshGenerator::default();
-    ripe.name = "1) Ripe Red Tomatoes (3D)".into();
-    ripe.attachment = AttachmentTarget::Branch;
-    ripe.primitive = PrimitiveType::Tomato;
-    ripe.count = 14;
-    ripe.scale = 118.0;
-    ripe.size_xyz = [50.0, 46.0, 50.0];
-    ripe.position_min = 30.0;
-    ripe.position_max = 84.0;
-    ripe.tint_color = [0.90, 0.14, 0.10];
+    // 9 prominent hanging heirloom tomato trusses on outer fruiting branches (36..86%) with bold curly star calyxes
+    let mut trusses = MeshGenerator::default();
+    trusses.name = "1) Hanging Heirloom Tomato Trusses (3D)".into();
+    trusses.attachment = AttachmentTarget::Branch;
+    trusses.primitive = PrimitiveType::Tomato;
+    trusses.count = 8;
+    trusses.scale = 215.0;
+    trusses.size_xyz = [92.0, 100.0, 92.0];
+    trusses.position_mode = PositionMode::Step;
+    trusses.position_min = 42.0;
+    trusses.position_max = 92.0;
+    trusses.tint_color = [1.0, 1.0, 1.0];
 
-    let mut turning = ripe.clone();
-    turning.name = "2) Turning Orange-Green Tomatoes".into();
-    turning.seed = 41;
-    turning.count = 6;
-    turning.scale = 98.0;
-    turning.position_min = 62.0;
-    turning.position_max = 96.0;
-    turning.tint_color = [0.76, 0.56, 0.14];
-
-    p.meshes = vec![ripe, turning];
+    p.meshes = vec![trusses];
+    p.macro_env.leaf_normal_transfer = 0.56;
     p
 }
 

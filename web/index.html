@@ -52,7 +52,7 @@
 <body>
   <aside class="glass">
     <h1><span class="badge">B</span> Botanica Studio WASM</h1>
-    <div class="micro">Species preset (52 built-in)</div>
+    <div class="micro">Species preset (156 built-in)</div>
     <select id="preset"></select>
 
     <div class="micro">Botany & environment</div>
@@ -79,7 +79,17 @@
   </main>
 
 <script type="module">
-const PRESETS = ["tomato_plant","pumpkin_vine","corn_stalk","cabbage_patch","carrot_plant","strawberry_patch","monstera","aloe_vera","snake_plant","red_poppy","orchid","peony_bush","wheat_field","pampas_grass","cattail_reed","meadow_grass","basil_herb","rosemary_herb","wisteria_tree","rose_bush","hydrangea_bush","ivy_oak","jungle_liana","hanging_ivy","bramble_vine","sunflower","wildflower_meadow","lotus_pond","lavender_clump","azalea_shrub","berry_bush","boxwood_hedge","sakura","spruce","oak","birch","autumn_maple","bonsai","pine","alpine_pine","willow","cypress","redwood","acacia","baobab","apple_blossom","dead_tree","bamboo","palm","tropical_fern","bush","stump"];
+const PRESETS = [
+  "spruce","spruce_2m_4br","oak","birch","maple","autumn_maple","sakura","bonsai","pine","alpine_pine","willow","fir","cypress","redwood","acacia","baobab","apple_blossom","dead_tree","bamboo","palm","tropical_fern","stump","branch_only",
+  "english_oak","silver_birch","weeping_willow_hero","magnolia_tree","jacaranda","ginkgo_biloba","olive_tree","lemon_tree","orange_tree","fig_tree","pomegranate_tree","peach_blossom","cherry_tree","walnut_tree","european_beech","horse_chestnut","larch_autumn","blue_spruce","cedar_lebanon","eucalyptus",
+  "coconut_palm","date_palm","banana_plant","papaya_tree","banyan_tree","mangrove","dragon_blood_tree","travelers_palm","bird_of_paradise","fiddle_leaf_fig","rubber_plant","cacao_tree",
+  "bush","rose_bush","hydrangea_bush","berry_bush","boxwood_hedge","azalea_shrub","camellia_bush","rhododendron","lilac_bush","forsythia","hibiscus_shrub","bougainvillea","jasmine_bush","oleander","holly_bush","juniper_shrub",
+  "meadow_grass","wheat_field","pampas_grass","cattail_reed","basil_herb","rosemary_herb","mint_herb","thyme_herb","sage_herb","parsley_herb","cilantro_herb","chives_herb","dill_herb","oregano_herb","lavender_english","papyrus_reed","japanese_blood_grass","fly_agaric_cluster",
+  "lavender_clump","sunflower","wildflower_meadow","lotus_pond","red_poppy","orchid","peony_bush","red_rose","white_lily","dahlia","chrysanthemum","red_tulip","daffodil","bearded_iris","blue_delphinium","foxglove","lupine","marigold","gerbera_daisy","carnation","anemone","protea_king","calla_lily","bleeding_heart","snowdrop","crocus","water_lily_pink",
+  "monstera","aloe_vera","snake_plant","boston_fern","maidenhair_fern","staghorn_fern","calathea","peace_lily","pothos_hanging","philodendron","zz_plant","jade_plant","echeveria","agave_blue","saguaro_cactus","prickly_pear","barrel_cactus",
+  "wisteria_tree","ivy_oak","jungle_liana","hanging_ivy","bramble_vine",
+  "tomato_plant","pumpkin_vine","corn_stalk","cabbage_patch","carrot_plant","strawberry_patch","bell_pepper_plant","chili_pepper_plant","eggplant_bush","cucumber_vine","zucchini_plant","broccoli_plant","artichoke_plant","radish_plant","onion_plant","pineapple_plant","grape_vine","blueberry_bush"
+];
 const sel = document.getElementById("preset");
 PRESETS.forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = p.replace(/_/g," "); sel.appendChild(o); });
 

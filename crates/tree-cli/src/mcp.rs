@@ -707,7 +707,7 @@ fn tool_schemas() -> Vec<Value> {
         tool_def("tree_list_library", "List built-in species presets and installed CC0/CC-BY bark/leaf/stump textures.", json!({}), &[]),
         tool_def("tree_list_samples", "List all 46 Tree It CC-BY .tre samples from samples Library and whether each has an exact 1-to-1 binary mesh cache.", json!({}), &[]),
         tool_def("tree_load_sample", "Load any Tree It .tre sample by name (e.g. 'oak', 'spruce', 'birch/birch') or full path. Loads 1-to-1 exact mesh in <1ms when cached.", json!({ "sample": { "type": "string" } }), &["sample"]),
-        tool_def("tree_load_preset", "Load any of 56 built-in procedural species presets (trees: spruce, oak, birch, sakura, bonsai...; bushes: bush, rose_bush, hydrangea_bush, berry_bush, boxwood_hedge, azalea_shrub; grasses/herbs: meadow_grass, wheat_field, pampas_grass, cattail_reed, basil_herb, rosemary_herb; flowers: lavender_clump, sunflower, wildflower_meadow, lotus_pond, red_poppy, orchid, peony_bush; houseplants: monstera, aloe_vera, snake_plant; vines: wisteria_tree, ivy_oak, jungle_liana, hanging_ivy, bramble_vine; veggies: tomato_plant, pumpkin_vine, corn_stalk, cabbage_patch, carrot_plant, strawberry_patch).", json!({ "preset": { "type": "string" } }), &["preset"]),
+        tool_def("tree_load_preset", "Load any of 156 built-in procedural botanical species presets across 8 categories (Trees, Tropical, Bushes, Grasses & Herbs, Flowers, Houseplants/Succulents/Fungi, Vines, and Vegetables & Fruits). Call tree_list_library for the complete catalog.", json!({ "preset": { "type": "string" } }), &["preset"]),
         tool_def("tree_new", "Create a new clean project (mode: 'tree' or 'branch').", json!({ "mode": { "type": "string", "enum": ["tree", "branch"] } }), &[]),
         tool_def("tree_open", "Open a .ntree.json project or .tre sample file.", json!({ "path": { "type": "string" } }), &["path"]),
         tool_def("tree_open_component", "Import only trunk, branches, leaves, or meshes from another project file.", json!({ "component": { "type": "string", "enum": ["trunk", "branches", "leaves", "meshes"] }, "path": { "type": "string" } }), &["component", "path"]),
@@ -746,7 +746,7 @@ fn tool_schemas() -> Vec<Value> {
             "path": { "type": "string" },
             "generator_index": { "type": "integer" }
         }), &["tab", "slot"]),
-        tool_def("tree_load_custom_mesh", "Configure Mesh tab generator with a primitive (sphere, cube, cylinder, cone, plane, pumpkin, tomato, corn_ear, bell_pepper, strawberry, cabbage_head, aloe_rosette, carrot_root) or external .obj file.", json!({
+        tool_def("tree_load_custom_mesh", "Configure Mesh tab generator with any of 34 built-in primitives (5 basic + 29 botanical fruits/veg/succulents/mushrooms: pumpkin, tomato, corn_ear, bell_pepper, chili_pepper, strawberry, cabbage_head, aloe_rosette, carrot_root, lemon, orange, fig, pomegranate, walnut, coconut, banana_bunch, pineapple, cacao_pod, eggplant, cucumber, zucchini, broccoli_head, artichoke, radish, onion_bulb, grape_cluster, cactus_ribbed, echeveria_rosette, barrel_cactus, amanita_mushroom, etc.) or an external .obj file.", json!({
             "generator_index": { "type": "integer" },
             "primitive": { "type": "string" },
             "obj_path": { "type": "string" },
@@ -859,7 +859,7 @@ fn tool_schemas() -> Vec<Value> {
             "salt": { "type": "integer" },
             "select_index": { "type": "integer" }
         }), &[]),
-        tool_def("tree_generate_biome", "Generate a complete cohesive multi-species biome asset pack (temperate_forest, japanese_garden, boreal_taiga, savanna_desert, tropical_jungle, winter_alpine, flower_meadow, overgrown_ruins, kitchen_garden, wild_grassland) with manifest JSON.", json!({
+        tool_def("tree_generate_biome", "Generate a complete cohesive multi-species biome asset pack (temperate_forest, japanese_garden, boreal_taiga, savanna_desert, tropical_jungle, winter_alpine, flower_meadow, overgrown_ruins, kitchen_garden, wild_grassland, mediterranean_orchard, desert_oasis, botanical_conservatory, english_cottage_garden) with manifest JSON.", json!({
             "biome": { "type": "string" },
             "output_dir": { "type": "string" },
             "format": { "type": "string", "enum": ["glb", "fbx", "obj"] },

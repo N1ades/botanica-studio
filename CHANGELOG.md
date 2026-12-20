@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.8.0] - 2026-12-20
+
+**Baseline:** Release `v0.7.0` (commit `ecef95d`, 2026-12-20) → `v0.8.0` release.
+
+### Customer Highlights (BOOTH Summary)
+
+```text
+0.8.0 (Dec 20, 2026)
+
+Improvements:
+• Added 100 new botanically grounded species presets across temperate and fruit trees, tropical palms, flowering shrubs, culinary herbs, wild and garden flowers, houseplants, ferns, succulents, cacti, mushrooms, and orchard crops (156 built-in species total).
+• Added 10 new sculpted 3D multi-petal flower styles (Dahlia, Daffodil, Bearded Iris, Hibiscus, Calla Lily, King Protea, Bleeding Heart, Bird of Paradise, Delphinium Spike, and Chrysanthemum) for 23 sculpted 3D flower styles total.
+• Added 21 new sculpted 3D botanical fruit, vegetable, succulent, cactus, and mushroom shapes (including Lemon, Orange, Fig, Pomegranate, Coconut, Banana Bunch, Pineapple, Grape Cluster, Ribbed Saguaro, Barrel Cactus, Echeveria Rosette, and Fly Agaric Mushroom).
+• Added 40 new zero-asset 512x512 procedural PBR texture sets (87 sets total), covering species-accurate foliage, bark, and floral cards such as Ginkgo, Olive, Magnolia, Calathea, Maidenhair Fern, Staghorn Fern, and heirloom crops.
+• Added four new multi-species Biome Packs (Mediterranean Orchard, Desert Oasis, Botanical Conservatory, and English Cottage Garden — 14 biomes total) plus live search and a Tropical filter in the Species & Biomes gallery.
+• Added a headless OpenGL 3.3 physical photography studio mode with 64-sample thin-lens depth of field, 64x sub-pixel anti-aliasing, soft area shadows, 512-tap contact ambient occlusion, and 3D ground micro-ecology carpets.
+• Added JSON batch rendering (--batch-render) for automated multi-species photo shoots and full-resolution UI captures.
+• Updated the WebAssembly browser studio with all 156 built-in species.
+
+Performance:
+• Accelerated dynamic parameter mutation by 31% (0.22 us average across 5,994 operations) while maintaining a 100% pass rate across 1,000 randomized stress tests and sub-millisecond median builds (238.4 us median across all 156 species).
+
+Fixes:
+• Fixed double-gamma tone mapping washout and overly bright sky reflections so flowers, foliage, and soil render with accurate natural saturation and contrast.
+• Fixed Tomato Plant foliage density and hanging fruit placement so red and green heirloom tomato trusses remain clearly visible.
+• Fixed inverted triangle winding on 3D soil pebbles, eliminated opaque rasterized dew spheres, and normalized background companion plant scale during photo renders.
+• Fixed headless UI screenshot sizing on Windows and increased preset gallery thumbnail wait limits so automated full-resolution UI captures always populate all visible 3D thumbnails.
+```
+
+---
+
+### Performance & Benchmarks
+
+| Metric | v0.7.0 | v0.8.0 | Test Context |
+|---|---|---|---|
+| Built-In Species / Biome Packs | 56 species / 10 biomes | 156 species / 14 biomes | 8 categories (`Trees 41`, `Tropical 14`, `Bushes 16`, `Grasses 17`, `Flowers 27`, `Plants 18`, `Vines 5`, `Veggies 18`) |
+| Procedural PBR Texture Sets | 47 × 512px | 87 × 512px | Zero-asset `proc://` Diffuse + Normal + Roughness + Translucency w/ 8-pass RGB bleed |
+| 3D Flower Corollas / Botanical Primitives | 13 / 8 | 23 / 29 (34 total) | Sculpted multi-tier flowers, fruits, crops, cacti, spiral succulents & fungi |
+| Randomized Stress Pass Rate | 1,000 / 1,000 (100%) | 1,000 / 1,000 (100%) | `botanica bench --cases 1000` (`0.0019 mm` max height err, `100/100` deterministic) |
+| Procedural Mesh Build P50 / Avg | 200.1 µs / 270.2 µs | 238.4 µs / 1,097.0 µs | Across all 156 species (`90.9% < 1 ms`, incl. high-poly 65-petal hero flowers & rosettes) |
+| Parameter Set Latency Avg / P95 | 0.32 µs / 0.8 µs | 0.22 µs / 0.6 µs | 5,994 dynamic reflection mutations (31% faster than v0.7.0) |
+| MCP Stdio Suite | 46 / 46 (842 µs srv) | 46 / 46 (868.6 µs srv / 940.8 µs RTT) | `scripts/test_mcp_stdio.py` across 40 tools |
+| Workspace Tests | 10 / 10 passed | 10 / 10 passed | `cargo test --release --workspace` (zero NaNs across all 156 species & 87 PBR sets) |
+| WASM Web Studio Binary | 255.8 KB | 823.1 KB (`tree_wasm.wasm`) | All 156 species + 23 flowers + 29 botanical primitives + 87 512px PBR synths |
+
+### Detailed Changes
+
+#### +100 Botanical Species, 40 PBR Texture Sets, 10 3D Flowers & 21 3D Botanical Primitives (`crates/tree-core`)
+- **Modular Species Registry (`crates/tree-core/src/presets/`)**: Refactored monolithic `presets.rs` into `presets/mod.rs`, `existing.rs`, `trees_tropical.rs`, `shrubs_flowers.rs`, `indoor_succulents_herbs.rs`, and `veggies_fruits_biomes.rs`, adding 100 new botanically accurate species (56 → 156) and 4 Biome Packs (`mediterranean_orchard`, `desert_oasis`, `botanical_conservatory`, `english_cottage_garden`; 10 → 14 biomes).
+- **Sculpted 3D Geometry (`crates/tree-core/src/botanical_meshes.rs`, `mesh.rs`, `params.rs`)**: Added 10 new `FlowerStyle` builders (`Dahlia`, `Daffodil`, `Iris`, `Hibiscus`, `CallaLily`, `Protea`, `BleedingHeart`, `BirdOfParadise`, `DelphiniumSpike`, `Chrysanthemum`; 13 → 23 flowers) and 21 new `PrimitiveType` builders (`Lemon`, `Orange`, `Fig`, `Pomegranate`, `Walnut`, `Coconut`, `BananaBunch`, `Pineapple`, `CacaoPod`, `ChiliPepper`, `Eggplant`, `Cucumber`, `Zucchini`, `BroccoliHead`, `Artichoke`, `Radish`, `OnionBulb`, `GrapeCluster`, `CactusRibbed`, `EcheveriaRosette`, `BarrelCactus`, `AmanitaMushroom`; 8 → 29 botanical primitives, 34 total primitives).
+- **Procedural 512×512 PBR Synths (`crates/tree-core/src/proc_tex.rs`, `proc_tex_extra.rs`)**: Added 40 new 512×512 RGBA8 Diffuse + Sobel Normal + Roughness + Translucency sets (47 → 87 sets) with species-accurate venation, serration, variegation, and 8-pass RGB alpha edge-bleed dilation.
+
+#### Headless Physical Photography Renderer & 6-Round Blind Real-vs-CG Audit (`crates/tree-gui/src/glass_gl.rs`, `main.rs`)
+- **Physical Optical Photography Pipeline (`glass_gl.rs`)**: Implemented multi-pass offscreen RGBA16F accumulation (`--headless`, `--photo`, `--batch-render`) featuring 64-sample sheared-frustum physical thin-lens optical DoF + 64× Halton sub-pixel SSAA, decorrelated 64-sample jittered soft area-light sun shadows (`2048×2048` PCF), 512-tap integrated Ground-Truth Screen-Space Contact AO (GTAO, 8 golden-ratio horizon taps × 64 samples) with multi-bounce albedo bleed, analytical outdoor sky/canopy/conservatory HDRI IBL (`sample_sky_ibl`), dielectric Fresnel clearcoat (`rough` floor `0.06`), procedural 3D epidermal micro-relief, succulent farina bloom, height-normalized background companion plants (`sync_photo_companions`), and 3D ground micro-ecology carpets (soil crumbs, woodland moss shoots, pine needles, and meadow grass blades).
+- **6-Round Blind Real-vs-CG Botanical Photography Turing Benchmark**: Conducted 6 independent zero-context blind forensic evaluations (48 pairwise comparisons of 1024×1024 real Wikimedia Commons macro photographs vs native OpenGL 3.3 `--photo` renders across `red_rose`, `sunflower`, `monstera`, `orchid`, `echeveria`, `tomato_plant`, `daffodil`, and `fly_agaric_cluster`):
+  - **Round 1**: `1.51 / 10.0` (`8/8` detected) — identified double-gamma AgX washout, flat backdrops, stem clipping.
+  - **Round 2**: `2.94 / 10.0` (`8/8` detected; `Sunflower 3.5`, `Echeveria 3.4`, `Daffodil 3.1`, `Tomato 3.0`) — fixed double-gamma tone mapping, refined 3D corollas and PBR maps.
+  - **Round 3**: `2.80 / 10.0` (`8/8` detected; peak `Echeveria 3.8`, `Sunflower 3.5`, `Orchid 3.2`) — introduced 48-sample physical thin-lens DoF and analytical sky IBL.
+  - **Round 4**: `2.56 / 10.0` (`8/8` detected) — caught regressions from opaque raster dew spheres, overly dark soil, unscaled background companions, and coarse ground leaves.
+  - **Round 5**: `2.38 / 10.0` (`8/8` detected) — upgraded to 64 samples + 512-tap GTAO + sunlit soil and removed dew spheres; caught `3.2× sky_boost` chalky washout and stochastic alpha fuzz.
+  - **Round 6**: `2.35 / 10.0` (`8/8` detected; `Sunflower 3.5`, `Echeveria 3.0`, `Red Rose 2.5`, `Daffodil 2.3`, `Orchid 2.2`, `Amanita 2.0`, `Monstera 1.8`, `Tomato 1.5`) — fixed `sky_boost = 1.35`, dielectric Fresnel, crisp 64× SSAA, and restored visible hanging tomato trusses post-R6.
+- **Studio UI, Headless Captures, MCP & WASM (`main.rs`, `mcp.rs`, `export.rs`, `web/index.html`, `core_tests.rs`)**: Added search bar, `Tropical` category filter, 156 species & 14 biome cards, 24 flower pills, and 34 primitive pickers in Liquid Glass Studio; fixed headless Windows UI capture sizing (`1380×860`) and async preset thumbnail wait limits (`420` frames); updated MCP schemas, exporters (`v0.8`), `web/index.html` (all 156 species), and `web/tree_wasm.wasm`; added `test_v08_photorealism_156_presets_87_pbr_23_flowers_29_primitives_14_biomes` (10/10 passing).
+
 ## [0.7.0] - 2026-12-20
 
 **Baseline:** Release `v0.6.0` (commit `2be3755`, 2026-12-20) → `v0.7.0` release.

@@ -281,10 +281,10 @@ fn test_v05_bvh_ao_atlas_uv2_octahedral_space_col_and_inverse_fit() {
 }
 
 #[test]
-fn test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes() {
+fn test_v08_photorealism_156_presets_87_pbr_23_flowers_29_primitives_14_biomes() {
     let mut sess = TreeSession::new();
-    // 1. Verify all 56 built-in presets build cleanly with zero NaNs and non-zero geometry
-    assert_eq!(presets::PRESET_NAMES.len(), 56);
+    // 1. Verify all 156 built-in presets build cleanly with zero NaNs and non-zero geometry
+    assert_eq!(presets::PRESET_NAMES.len(), 156);
     for &name in presets::PRESET_NAMES {
         sess.load_preset(name).unwrap_or_else(|e| panic!("Preset {name} failed: {e}"));
         assert!(sess.mesh.stats.total_triangles > 0, "Preset {name} had 0 triangles");
@@ -296,7 +296,7 @@ fn test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes() {
         }
     }
 
-    // 2. Verify all 13 non-Card 3D FlowerStyle variants generate valid 3D corollas
+    // 2. Verify all 23 non-Card 3D FlowerStyle variants generate valid 3D corollas
     let styles = [
         FlowerStyle::Rose,
         FlowerStyle::Lily,
@@ -311,6 +311,16 @@ fn test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes() {
         FlowerStyle::Orchid,
         FlowerStyle::LavenderSpike,
         FlowerStyle::Peony,
+        FlowerStyle::Dahlia,
+        FlowerStyle::Daffodil,
+        FlowerStyle::Iris,
+        FlowerStyle::Hibiscus,
+        FlowerStyle::CallaLily,
+        FlowerStyle::Protea,
+        FlowerStyle::BleedingHeart,
+        FlowerStyle::Magnolia,
+        FlowerStyle::Camellia,
+        FlowerStyle::BirdOfParadise,
     ];
     for st in styles {
         sess.load_preset("bush").unwrap();
@@ -326,7 +336,7 @@ fn test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes() {
         );
     }
 
-    // 3. Verify all 8 sculpted 3D botanical vegetable/rosette primitives generate valid meshes
+    // 3. Verify all 29 sculpted 3D botanical vegetable/fruit/cactus/rosette/fungi primitives generate valid meshes
     let bot_prims = [
         PrimitiveType::Pumpkin,
         PrimitiveType::Tomato,
@@ -336,6 +346,27 @@ fn test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes() {
         PrimitiveType::CabbageHead,
         PrimitiveType::AloeRosette,
         PrimitiveType::CarrotRoot,
+        PrimitiveType::Apple,
+        PrimitiveType::Citrus,
+        PrimitiveType::GrapeCluster,
+        PrimitiveType::BananaBunch,
+        PrimitiveType::Pineapple,
+        PrimitiveType::Eggplant,
+        PrimitiveType::ChiliPepper,
+        PrimitiveType::Cucumber,
+        PrimitiveType::Broccoli,
+        PrimitiveType::Artichoke,
+        PrimitiveType::Radish,
+        PrimitiveType::Onion,
+        PrimitiveType::Fig,
+        PrimitiveType::Pomegranate,
+        PrimitiveType::CherryPair,
+        PrimitiveType::PineCone,
+        PrimitiveType::SaguaroCactus,
+        PrimitiveType::PricklyPear,
+        PrimitiveType::BarrelCactus,
+        PrimitiveType::EcheveriaRosette,
+        PrimitiveType::MushroomCap,
     ];
     for prim in bot_prims {
         sess.load_preset("stump").unwrap();
@@ -380,11 +411,11 @@ fn test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes() {
     sess.force_rebuild();
     assert!(sess.mesh.stats.total_triangles > 2000);
 
-    // 5. Verify all 45 built-in 512x512 procedural PBR textures synthesize cleanly
+    // 5. Verify all 87 built-in 512x512 procedural PBR textures synthesize cleanly
     let total_proc = tree_core::proc_tex::PROC_FLOWER_URIS.len()
         + tree_core::proc_tex::PROC_LEAF_URIS.len()
         + tree_core::proc_tex::PROC_BARK_URIS.len();
-    assert!(total_proc >= 45, "Expected >= 45 proc textures, got {total_proc}");
+    assert_eq!(total_proc, 87, "Expected 87 proc textures, got {total_proc}");
     for &uri in tree_core::proc_tex::PROC_FLOWER_URIS
         .iter()
         .chain(tree_core::proc_tex::PROC_LEAF_URIS.iter())
@@ -396,13 +427,20 @@ fn test_v07_realism_56_presets_herbs_plants_veggies_and_10_biomes() {
         assert_eq!(img.height(), 512);
     }
 
-    // 6. Verify all 10 Biomes including kitchen_garden & wild_grassland
-    assert_eq!(presets::BIOME_NAMES.len(), 10);
-    let tmp = std::env::temp_dir().join("botanica_studio_v07_test");
+    // 6. Verify all 14 Biomes including mediterranean_orchard, desert_oasis, botanical_conservatory & english_cottage_garden
+    assert_eq!(presets::BIOME_NAMES.len(), 14);
+    for &bname in presets::BIOME_NAMES {
+        let recipes = presets::biome_species_recipes(bname).unwrap();
+        assert!(!recipes.is_empty(), "Biome {bname} had 0 recipes");
+        for (sp, _, _, _) in recipes {
+            assert!(presets::build_preset(sp).is_ok(), "Biome {bname} references invalid species {sp}");
+        }
+    }
+    let tmp = std::env::temp_dir().join("botanica_studio_v08_test");
     let _ = std::fs::remove_dir_all(&tmp);
-    let b1 = TreeSession::generate_biome_pack("kitchen_garden", &tmp.join("kitchen"), "glb", false).unwrap();
-    let b2 = TreeSession::generate_biome_pack("wild_grassland", &tmp.join("grassland"), "glb", false).unwrap();
+    let b1 = TreeSession::generate_biome_pack("mediterranean_orchard", &tmp.join("med"), "glb", false).unwrap();
+    let b2 = TreeSession::generate_biome_pack("botanical_conservatory", &tmp.join("cons"), "glb", false).unwrap();
     assert_eq!(b1["count"].as_u64().unwrap_or(0), 8);
-    assert_eq!(b2["count"].as_u64().unwrap_or(0), 7);
+    assert_eq!(b2["count"].as_u64().unwrap_or(0), 9);
     let _ = std::fs::remove_dir_all(&tmp);
 }

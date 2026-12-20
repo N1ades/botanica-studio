@@ -296,7 +296,7 @@ impl Spine {
 }
 
 #[inline]
-fn safe_frame(tangent: Vec3, prev_normal: Vec3) -> (Vec3, Vec3, Vec3) {
+pub(crate) fn safe_frame(tangent: Vec3, prev_normal: Vec3) -> (Vec3, Vec3, Vec3) {
     let t = tangent.normalize_or(Vec3::Y);
     let mut n = prev_normal - t * prev_normal.dot(t);
     if n.length_squared() < 1e-6 {
@@ -2009,16 +2009,13 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
         let pmin = (mg.position_min.min(mg.position_max) / 100.0).clamp(0.0, 1.0);
         let pmax = (mg.position_max.max(mg.position_min) / 100.0).clamp(0.0, 1.0);
 
-        let is_botanical_prim = matches!(
+        let is_botanical_prim = !matches!(
             mg.primitive,
-            PrimitiveType::Pumpkin
-                | PrimitiveType::Tomato
-                | PrimitiveType::CornEar
-                | PrimitiveType::BellPepper
-                | PrimitiveType::Strawberry
-                | PrimitiveType::CabbageHead
-                | PrimitiveType::AloeRosette
-                | PrimitiveType::CarrotRoot
+            PrimitiveType::Sphere
+                | PrimitiveType::Cylinder
+                | PrimitiveType::Cone
+                | PrimitiveType::Box
+                | PrimitiveType::CustomObj
         );
         for k in 0..mg.count as usize {
             let host = host_spines[k % host_spines.len()];
@@ -2054,16 +2051,42 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
                 // Rest pumpkins right beside the vine on soil so runners curve cleanly past each fruit
                 pos += Vec3::new(yaw_rad.cos(), 0.0, yaw_rad.sin()) * (scale_v.x * 0.42);
                 pos.y = 0.0;
-            } else if matches!(mg.primitive, PrimitiveType::CabbageHead | PrimitiveType::AloeRosette) {
+            } else if matches!(
+                mg.primitive,
+                PrimitiveType::CabbageHead
+                    | PrimitiveType::AloeRosette
+                    | PrimitiveType::EcheveriaRosette
+                    | PrimitiveType::SaguaroCactus
+                    | PrimitiveType::PricklyPear
+                    | PrimitiveType::BarrelCactus
+                    | PrimitiveType::MushroomCap
+                    | PrimitiveType::Pineapple
+                    | PrimitiveType::Broccoli
+            ) {
                 pos.y = 0.0;
-            } else if mg.primitive == PrimitiveType::CarrotRoot {
-                // Sink carrot taproot 85% underground so ONLY the rounded orange shoulder + green crown peek above soil!
+            } else if matches!(mg.primitive, PrimitiveType::CarrotRoot | PrimitiveType::Radish | PrimitiveType::Onion) {
+                // Sink taproot/bulb naturally into soil so ONLY the shoulder/crown peeks cleanly above ground!
                 pos.y = -scale_v.y * 0.08;
-            } else if mg.primitive == PrimitiveType::Tomato || mg.primitive == PrimitiveType::Strawberry {
+            } else if matches!(
+                mg.primitive,
+                PrimitiveType::Tomato
+                    | PrimitiveType::Strawberry
+                    | PrimitiveType::Apple
+                    | PrimitiveType::Citrus
+                    | PrimitiveType::GrapeCluster
+                    | PrimitiveType::BananaBunch
+                    | PrimitiveType::Eggplant
+                    | PrimitiveType::ChiliPepper
+                    | PrimitiveType::Cucumber
+                    | PrimitiveType::Fig
+                    | PrimitiveType::Pomegranate
+                    | PrimitiveType::CherryPair
+                    | PrimitiveType::PineCone
+            ) {
                 // Hang fruit naturally below the shoot/pedicel in realistic gravity-drooping clusters!
                 let out_r = Vec3::new(yaw_rad.sin() * 0.55, -0.82, yaw_rad.cos() * 0.55).normalize();
                 pos += out_r * (anchor.radius + scale_v.y * 0.72);
-                pos.y = pos.y.max(scale_v.y * 0.48);
+                pos.y = pos.y.max(scale_v.y * 0.42);
             }
 
             let base_idx = verts.len() as u32;
@@ -2856,7 +2879,7 @@ fn emit_simple_leaf_card(
 }
 
 #[inline]
-fn lerp_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(crate) fn lerp_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [
         (a[0] + (b[0] - a[0]) * t).clamp(0.0, 1.0),
         (a[1] + (b[1] - a[1]) * t).clamp(0.0, 1.0),
@@ -2865,14 +2888,14 @@ fn lerp_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 #[inline]
-fn scale_rgb(c: [f32; 3], k: f32) -> [f32; 3] {
+pub(crate) fn scale_rgb(c: [f32; 3], k: f32) -> [f32; 3] {
     [(c[0] * k).clamp(0.0, 1.0), (c[1] * k).clamp(0.0, 1.0), (c[2] * k).clamp(0.0, 1.0)]
 }
 
 /// Sculpted 3D botanical petal blade with smooth rounded obovate profile, cosine cross-cupping,
 /// longitudinal arch/recurve, analytical throat-to-tip AO, and silky `petal_soft` UV mapping.
 #[allow(clippy::too_many_arguments)]
-fn emit_petal_blade(
+pub(crate) fn emit_petal_blade(
     origin: Vec3,
     along_dir: Vec3,
     side_dir: Vec3,
@@ -2940,7 +2963,7 @@ fn emit_petal_blade(
 /// Domed 3D stamen/seed cushion used at the heart of Daisies, Sunflowers, Roses, Poppies, and Lotuses.
 /// UVs are mapped inside the opaque center `[0.38..0.62]` of `petal_soft` so discs never alpha-discard.
 #[allow(clippy::too_many_arguments)]
-fn emit_flower_disc(
+pub(crate) fn emit_flower_disc(
     center: Vec3,
     up: Vec3,
     right: Vec3,
@@ -2988,7 +3011,7 @@ fn emit_flower_disc(
 
 /// Small green sepal calyx cup underneath 3D blooms (UVs mapped inside opaque center `[0.42..0.58]`).
 #[allow(clippy::too_many_arguments)]
-fn emit_calyx_cup(
+pub(crate) fn emit_calyx_cup(
     origin: Vec3,
     up: Vec3,
     right: Vec3,
@@ -3059,6 +3082,13 @@ fn emit_flower_3d(
     let rot0 = rng.f32() * TAU;
     let deep_col = scale_rgb(petal_color, 0.66);
     let bright_col = lerp_rgb(petal_color, [1.0, 0.98, 0.96], 0.24);
+
+    if crate::botanical_meshes::emit_extra_flower_3d(
+        origin, up, right, fwd, size, style, petal_count, petal_color, core_color,
+        smooth_n, smooth_w, base_ao, phase, wind_w, flutter_w, rng, verts, idxs,
+    ) {
+        return;
+    }
 
     match style {
         FlowerStyle::Card => {}
@@ -3436,6 +3466,7 @@ fn emit_flower_3d(
                 }
             }
         }
+        _ => {}
     }
 }
 
@@ -3448,6 +3479,9 @@ fn build_primitive_or_custom(mg: &MeshGenerator) -> (Vec<Vertex>, Vec<u32>) {
                 }
             }
         }
+    }
+    if let Some(extra) = crate::botanical_meshes::build_extra_primitive(mg.primitive, mg.tint_color) {
+        return extra;
     }
     let sides = mg.primitive_sides.clamp(3, 48) as usize;
     let segs = mg.primitive_segments.clamp(2, 48) as usize;
@@ -3463,7 +3497,7 @@ fn build_primitive_or_custom(mg: &MeshGenerator) -> (Vec<Vertex>, Vec<u32>) {
         PrimitiveType::CabbageHead => build_cabbage_head_mesh(),
         PrimitiveType::AloeRosette => build_aloe_rosette_mesh(),
         PrimitiveType::CarrotRoot => build_carrot_root_mesh(),
-        PrimitiveType::Sphere | PrimitiveType::CustomObj => build_sphere_mesh(sides, segs),
+        _ => build_sphere_mesh(sides, segs),
     }
 }
 

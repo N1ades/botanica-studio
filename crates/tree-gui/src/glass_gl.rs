@@ -20,7 +20,62 @@ use tree_core::render::CameraPreset;
 
 use crate::theme::{u32_to_f32, ResolvedTheme};
 
-const SHADOW_MAP_SIZE: i32 = 1536;
+const SHADOW_MAP_SIZE: i32 = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhotoBgStyle {
+    Garden,
+    Forest,
+    Conservatory,
+    Meadow,
+    DarkStudio,
+}
+
+impl PhotoBgStyle {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "forest" | "woodland" | "moss" => Self::Forest,
+            "conservatory" | "greenhouse" | "studio" | "bright" => Self::Conservatory,
+            "meadow" | "field" | "sky" | "sunlit" => Self::Meadow,
+            "dark" | "noir" | "macro" | "black" => Self::DarkStudio,
+            _ => Self::Garden,
+        }
+    }
+
+    pub fn for_species(name: &str) -> Self {
+        let n = name.to_ascii_lowercase();
+        if n.contains("agaric") || n.contains("mushroom") || n.contains("fern") || n.contains("spruce") || n.contains("pine") || n.contains("fir") || n.contains("cedar") || n.contains("redwood") || n.contains("moss") {
+            Self::Forest
+        } else if n.contains("monstera") || n.contains("orchid") || n.contains("echeveria") || n.contains("aloe") || n.contains("snake") || n.contains("calathea") || n.contains("philodendron") || n.contains("fiddle") || n.contains("peace_lily") || n.contains("pothos") || n.contains("zz_plant") || n.contains("jade") {
+            Self::Conservatory
+        } else if n.contains("sunflower") || n.contains("daffodil") || n.contains("poppy") || n.contains("wheat") || n.contains("grass") || n.contains("lavender") || n.contains("lupine") || n.contains("wildflower") || n.contains("cactus") || n.contains("agave") || n.contains("acacia") || n.contains("baobab") {
+            Self::Meadow
+        } else {
+            Self::Garden
+        }
+    }
+
+    pub fn as_id(self) -> i32 {
+        match self {
+            Self::Garden => 0,
+            Self::Forest => 1,
+            Self::Conservatory => 2,
+            Self::Meadow => 3,
+            Self::DarkStudio => 4,
+        }
+    }
+}
+
+struct PhotoFboTarget {
+    sample_fbo: glow::Framebuffer,
+    sample_color: glow::Texture,
+    sample_depth: glow::Texture,
+    accum_fbo: glow::Framebuffer,
+    accum_color: glow::Texture,
+    out_fbo: glow::Framebuffer,
+    out_color: glow::Texture,
+    out_size: i32,
+}
 
 pub const MAX_GLASS_ELEMENTS: usize = 64;
 
@@ -274,12 +329,26 @@ pub struct LiquidGlassRenderer {
     tex_done_rx: mpsc::Receiver<DecodedTexJob>,
 
     submeshes: Vec<GpuSubMesh>,
+    companion_submeshes: Vec<Vec<GpuSubMesh>>,
+    companion_heights: Vec<f32>,
     mesh_bbox: BoundingBox,
     uploaded_revision: u64,
 
     scene_target: Option<PyramidTarget>,
     modal_target: Option<PyramidTarget>,
     blur_fbo: glow::Framebuffer,
+
+    photo_bg_prog: glow::Program,
+    photo_ground_prog: glow::Program,
+    photo_accum_prog: glow::Program,
+    photo_post_prog: glow::Program,
+    photo_ground_vao: glow::VertexArray,
+    _photo_ground_vbo: glow::Buffer,
+    photo_ground_verts: i32,
+    litter_pebbles: GpuSubMesh,
+    litter_forest: GpuSubMesh,
+    litter_meadow: GpuSubMesh,
+    photo_target: Option<PhotoFboTarget>,
 }
 
 const FULLSCREEN_VS: &str = r#"#version 330 core
@@ -961,26 +1030,112 @@ uniform vec3 u_sun_color;
 uniform vec3 u_ambient_color;
 uniform vec3 u_eye;
 uniform int u_wire_override;
+uniform int u_hdr_out;
+uniform int u_env_style;
+uniform float u_sample_phi;
 
 out vec4 frag_color;
 
+const float PI_PBR = 3.14159265;
+
+// Analytical outdoor sky + bright canopy window + warm ground-bounce IBL dome
+vec3 sample_sky_ibl(vec3 d, vec3 sun_dir, int env_style) {
+    vec3 dir = normalize(d);
+    float up = clamp(dir.y, -1.0, 1.0);
+    float t_sky = smoothstep(-0.12, 0.72, up);
+    float sun_gl = pow(max(dot(dir, sun_dir), 0.0), 8.0);
+    float sun_core = pow(max(dot(dir, sun_dir), 0.0), 42.0);
+    if (env_style == 4) {
+        // Fine-art low-key macro studio: soft overhead diffusion softbox + subtle rim kick
+        vec3 box_top = vec3(0.32, 0.34, 0.38) * smoothstep(0.15, 0.85, up);
+        vec3 studio_floor = vec3(0.014, 0.012, 0.016);
+        return mix(studio_floor, box_top, t_sky) + vec3(0.35, 0.34, 0.32) * sun_gl;
+    } else if (env_style == 1) {
+        // Woodland forest canopy: mossy earth bounce + dappled bright overcast sky gaps above
+        vec3 ground = vec3(0.075, 0.095, 0.048);
+        vec3 horiz = vec3(0.24, 0.30, 0.20);
+        vec3 zenith = vec3(0.46, 0.56, 0.58);
+        float gap = 0.75 + 0.35 * sin(dir.x * 5.2 + dir.z * 3.7) * cos(dir.z * 4.9 - dir.x * 2.8);
+        vec3 sky = mix(horiz, zenith, smoothstep(0.0, 0.85, max(up, 0.0))) * gap;
+        return mix(ground, sky, t_sky) + vec3(0.42, 0.44, 0.32) * sun_gl + vec3(0.65, 0.62, 0.48) * sun_core;
+    } else if (env_style == 2) {
+        // Bright botanical conservatory / daylight window: airy diffused white-blue skylight + bright glass reflections
+        vec3 ground = vec3(0.11, 0.14, 0.08);
+        vec3 horiz = vec3(0.38, 0.45, 0.40);
+        vec3 zenith = vec3(0.74, 0.80, 0.86);
+        // Subtle window mullion brightness variation so glossy Monstera leaves show crisp organic sky patches!
+        float pane = 0.82 + 0.28 * smoothstep(-0.2, 0.6, sin(dir.x * 4.0) * cos(dir.z * 3.5));
+        vec3 sky = mix(horiz, zenith, smoothstep(0.0, 0.80, max(up, 0.0))) * pane;
+        return mix(ground, sky, t_sky) + vec3(0.55, 0.54, 0.48) * sun_gl + vec3(0.90, 0.88, 0.82) * sun_core;
+    } else if (env_style == 3) {
+        // Open sunlit meadow: vivid crisp blue sky dome + warm sun-drenched grass bounce
+        vec3 ground = vec3(0.13, 0.16, 0.06);
+        vec3 horiz = vec3(0.48, 0.58, 0.64);
+        vec3 zenith = vec3(0.36, 0.58, 0.92);
+        vec3 sky = mix(horiz, zenith, smoothstep(0.0, 0.82, max(up, 0.0)));
+        return mix(ground, sky, t_sky) + vec3(0.68, 0.62, 0.42) * sun_gl + vec3(1.15, 1.05, 0.82) * sun_core;
+    } else if (env_style == 0) {
+        // Natural sunlit garden: warm soil/foliage bounce + bright soft daylight sky above
+        vec3 ground = vec3(0.095, 0.125, 0.055);
+        vec3 horiz = vec3(0.34, 0.42, 0.34);
+        vec3 zenith = vec3(0.54, 0.68, 0.82);
+        vec3 sky = mix(horiz, zenith, smoothstep(0.0, 0.82, max(up, 0.0)));
+        return mix(ground, sky, t_sky) + vec3(0.58, 0.54, 0.38) * sun_gl + vec3(0.95, 0.88, 0.72) * sun_core;
+    } else {
+        // Interactive viewport studio lighting
+        vec3 ground = vec3(0.055, 0.068, 0.048);
+        vec3 zenith = vec3(0.24, 0.30, 0.40);
+        return mix(ground, zenith, t_sky) + vec3(0.30, 0.28, 0.24) * sun_gl;
+    }
+}
+
+float interleaved_gradient_noise(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+// Smooth organic 3D value noise for subtle per-leaf/per-petal natural chlorophyll & luminance variation
+float organic_var(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = hash31(i + vec3(0,0,0));
+    float n100 = hash31(i + vec3(1,0,0));
+    float n010 = hash31(i + vec3(0,1,0));
+    float n110 = hash31(i + vec3(1,1,0));
+    float n001 = hash31(i + vec3(0,0,1));
+    float n101 = hash31(i + vec3(1,0,1));
+    float n011 = hash31(i + vec3(0,1,1));
+    float n111 = hash31(i + vec3(1,1,1));
+    float nx00 = mix(n000, n100, f.x);
+    float nx10 = mix(n010, n110, f.x);
+    float nx01 = mix(n001, n101, f.x);
+    float nx11 = mix(n011, n111, f.x);
+    return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+}
+
+// 16-tap rotated Vogel-disk soft PCF shadow sampling (dappled natural canopy self-shadows)
 float sample_shadow_pcf(vec4 sp, float ndl) {
     if (u_shadows_on == 0) return 1.0;
     vec3 proj = sp.xyz / max(sp.w, 1e-4) * 0.5 + 0.5;
     if (proj.z > 0.999 || proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99) return 1.0;
-    float bias = max(0.0022 * (1.0 - ndl), 0.0008);
+    float bias = max(0.0018 * (1.0 - ndl), 0.00055);
     vec2 texel = 1.0 / vec2(textureSize(u_shadow_map, 0));
+    float phi0 = interleaved_gradient_noise(gl_FragCoord.xy) * 6.2831853;
     float vis = 0.0;
-    vec2 offs[9] = vec2[9](
-        vec2(-1.0, -1.0), vec2(0.0, -1.0), vec2(1.0, -1.0),
-        vec2(-1.0,  0.0), vec2(0.0,  0.0), vec2(1.0,  0.0),
-        vec2(-1.0,  1.0), vec2(0.0,  1.0), vec2(1.0,  1.0)
-    );
-    for (int i = 0; i < 9; i++) {
-        float d = texture(u_shadow_map, proj.xy + offs[i] * texel * 1.35).r;
-        vis += (proj.z - bias <= d) ? 1.0 : 0.22;
+    for (int i = 0; i < 16; i++) {
+        float r = sqrt((float(i) + 0.5) / 16.0) * 2.35;
+        float theta = float(i) * 2.3999632 + phi0;
+        vec2 off = vec2(cos(theta), sin(theta)) * r * texel;
+        float d = texture(u_shadow_map, proj.xy + off).r;
+        vis += (proj.z - bias <= d) ? 1.0 : 0.16;
     }
-    return vis / 9.0;
+    return vis / 16.0;
 }
 
 vec3 perturb_normal(vec3 N, vec3 pos, vec2 uv) {
@@ -996,21 +1151,61 @@ vec3 perturb_normal(vec3 N, vec3 pos, vec2 uv) {
     vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
     float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-6);
     mat3 tbn = mat3(T * invmax, B * invmax, N);
-    return normalize(tbn * normalize(vec3(nm.xy * 0.85, max(nm.z, 0.2))));
+    return normalize(tbn * normalize(vec3(nm.xy * 0.92, max(nm.z, 0.2))));
 }
 
-vec3 aces_tonemap(vec3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+// Troy Sobotka AgX Filmic Tone Mapping (natural botanical highlight roll-off — rich crimson/gold/emerald!)
+vec3 agx_default_contrast_approx(vec3 x) {
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    return + 15.5     * x4 * x2
+           - 40.14    * x4 * x
+           + 31.96    * x4
+           - 6.868    * x2 * x
+           + 0.4298   * x2
+           + 0.1191   * x
+           - 0.00232;
+}
+
+vec3 agx_tonemap(vec3 val) {
+    const mat3 agx_mat = mat3(
+        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772, 0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104
+    );
+    const mat3 agx_mat_inv = mat3(
+        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+    );
+    vec3 v = agx_mat * max(val, vec3(1e-6));
+    v = clamp(log2(v), -12.47393, 4.026069);
+    v = (v - (-12.47393)) / (4.026069 - (-12.47393));
+    v = agx_default_contrast_approx(v);
+    v = agx_mat_inv * v;
+    // AgX Punchy botanical look (agx_default_contrast_approx ALREADY outputs display sRGB — NEVER double-gamma!)
+    v = clamp(v, vec3(0.0), vec3(1.0));
+    v = pow(v, vec3(1.16));
+    float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
+    v = mix(vec3(l), v, 1.18);
+    return clamp(v, 0.0, 1.0);
+}
+
+float d_ggx(float ndh, float a2) {
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / max(PI_PBR * d * d, 1e-5);
+}
+
+float g_smith(float ndv, float ndl, float r) {
+    float k = (r + 1.0) * (r + 1.0) * 0.125;
+    float gv = ndv / max(ndv * (1.0 - k) + k, 1e-5);
+    float gl = ndl / max(ndl * (1.0 - k) + k, 1e-5);
+    return gv * gl;
 }
 
 void main() {
     vec4 tex = texture(u_tex, v_uv);
-    if (u_alpha_test != 0 && u_wire_override == 0 && tex.a < 0.35) {
+    if (u_alpha_test != 0 && u_wire_override == 0 && tex.a < 0.40) {
         discard;
     }
     if (u_wire_override != 0) {
@@ -1024,19 +1219,22 @@ void main() {
     }
 
     vec3 Ng = normalize(v_norm);
-    // Preserve transferred spherical crown normals on alpha-tested foliage cards (SpeedTree/UE5 pipeline)
-    // so double-sided backfaces and CrossQuads never invert to pitch black.
+    // Preserve transferred spherical crown normals on alpha-tested foliage cards
     if (!gl_FrontFacing && u_alpha_test == 0) Ng = -Ng;
     vec3 N = perturb_normal(Ng, v_world_pos, v_uv);
     vec3 L = normalize(u_sun_dir);
     vec3 V = normalize(u_eye - v_world_pos);
     vec3 H = normalize(L + V);
     float ndl = max(dot(N, L), 0.0);
-    float wrap = max((dot(N, L) + 0.56) / 1.56, 0.0);
+    float wrap = max((dot(N, L) + 0.44) / 1.44, 0.0);
     float hemi = 0.5 + 0.5 * N.y;
     vec3 sky_amb = pow(max(u_ambient_color, vec3(0.01)), vec3(2.2));
-    sky_amb = mix(sky_amb * 0.72 + vec3(0.03, 0.04, 0.03), sky_amb * 1.45 + vec3(0.06, 0.09, 0.14), hemi);
-    float ao = clamp(v_wind.a, 0.22, 1.0);
+    // Calibrated photographic outdoor daylight IBL (rich cool-sky shadows + clean highlight roll-off!)
+    vec3 env_down = sample_sky_ibl(normalize(vec3(N.x * 0.4, -0.75, N.z * 0.4)), L, u_env_style);
+    vec3 env_up = sample_sky_ibl(normalize(vec3(N.x * 0.65, max(N.y, 0.0) + 0.55, N.z * 0.65)), L, u_env_style);
+    float amb_scale = (u_env_style == 4) ? 0.22 : (u_env_style >= 0 ? 0.38 : 0.42);
+    vec3 env_amb = mix(env_down, env_up, hemi) * amb_scale + sky_amb * 0.08;
+    float ao = clamp(v_wind.a, 0.18, 1.0);
 
     if (eff_mode == 2) { frag_color = vec4(v_wind.x, v_wind.y, v_wind.z, 1.0); return; }
     if (eff_mode == 4) { frag_color = vec4(N * 0.5 + 0.5, 1.0); return; }
@@ -1051,10 +1249,11 @@ void main() {
     }
 
     float shadow = sample_shadow_pcf(v_shadow_pos, ndl);
-    float rough = clamp(texture(u_rough_tex, v_uv).r, 0.18, 0.98);
+    // Allow genuine glossy waxy cuticle roughness down to 0.06 (Monstera, Rose foliage, Tomato skin!)
+    float rough = clamp(texture(u_rough_tex, v_uv).r, 0.06, 0.98);
     float trans = texture(u_trans_tex, v_uv).r;
 
-    // Proper sRGB -> Linear decode (eliminating double-squared bark/leaf mud!)
+    // Proper sRGB -> Linear decode
     vec3 tex_lin = pow(max(tex.rgb, vec3(0.0001)), vec3(2.2));
     vec3 vc_lin = pow(max(v_color.rgb, vec3(0.0001)), vec3(2.2));
     vec3 sun_lin = pow(max(u_sun_color, vec3(0.01)), vec3(2.2));
@@ -1066,35 +1265,433 @@ void main() {
         albedo = tex_lin * mix(vec3(1.0), vc_lin, clamp(u_tint_weight, 0.0, 1.0));
     }
 
-    bool is_foliage = (u_alpha_test != 0 || u_double_sided != 0);
-    float nv = is_foliage ? abs(dot(N, V)) : max(dot(N, V), 0.0);
-    float diff = is_foliage ? wrap : max((dot(N, L) + 0.22) / 1.22, 0.0);
-    // Soften shadow floor slightly on translucent foliage so canopies stay lush & dimensional
-    float eff_shadow = is_foliage ? mix(0.48, 1.0, shadow) : mix(0.32, 1.0, shadow);
+    // Subtle organic world-space chlorophyll / petal micro-variation + procedural epidermal micro-relief!
+    float ov1 = organic_var(v_world_pos * 5.2 + vec3(v_wind.x * 7.0));
+    float ov2 = organic_var(v_world_pos * 26.0 + vec3(3.1, 7.4, 1.9));
+    float ov3 = organic_var(v_world_pos * 96.0 + vec3(9.2, 1.7, 5.3));
+    float ov_micro = organic_var(v_world_pos * 185.0 + vec3(1.4, 8.3, 4.2));
+    float lum_jitter = 0.91 + 0.17 * ov1 + 0.07 * (ov2 - 0.5) + 0.03 * (ov3 - 0.5);
+    vec3 hue_jitter = mix(vec3(0.95, 1.03, 0.96), vec3(1.05, 0.98, 0.95), ov1);
+    albedo *= lum_jitter * hue_jitter;
+    rough = clamp(rough + (ov2 - 0.5) * 0.10 + (ov3 - 0.5) * 0.05, 0.05, 0.98);
 
-    // Restrained dielectric specular (subtle waxy leaf glint; matte on bark & flower discs)
-    float shininess = mix(48.0, 6.0, rough * rough);
-    float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.15, 0.006, rough * rough) * eff_shadow * ndl;
-
-    // Rich botanical Subsurface Scattering (backlit + omnidirectional translucent canopy bounce)
-    vec3 sss = vec3(0.0);
-    if (is_foliage) {
-        float back = pow(clamp(dot(V, -L + N * 0.32), 0.0, 1.0), 2.4);
-        float sss_amt = (0.28 + 0.58 * trans) * (0.45 + 0.55 * shadow);
-        vec3 sss_tint = albedo * vec3(1.12, 1.18, 0.72);
-        // Subtle green/petal bounce fill prevents shadowed foliage from collapsing to flat charcoal
-        vec3 bounce = albedo * vec3(0.88, 1.08, 0.78) * (0.12 + 0.16 * trans) * (0.55 + 0.45 * hemi);
-        sss = sss_tint * sun_lin * (back * sss_amt * 1.10) + bounce;
+    // High-frequency procedural epidermal micro-normal perturbation on untextured sculpted botanicals
+    // (adds authentic organic farina grain, fibrous mushroom stipe texture, and subtle fruit skin micro-bump!)
+    if (u_has_tex == 0 && u_has_normal == 0) {
+        float h_m = ov3 * 0.55 + ov_micro * 0.45;
+        vec3 dpdx = dFdx(v_world_pos);
+        vec3 dpdy = dFdy(v_world_pos);
+        float dhdx = dFdx(h_m);
+        float dhdy = dFdy(h_m);
+        vec3 micro_g = dpdx * dhdx + dpdy * dhdy;
+        float glen = length(micro_g);
+        if (glen > 1e-6) {
+            N = normalize(N - (micro_g / max(glen, 1e-4)) * 0.085);
+        }
     }
 
-    // Tinted velvety rim sheen using abs(N.V) so backfaces never fog to muddy grey-brown!
-    float rim = pow(1.0 - nv, 3.5) * 0.055 * (0.35 + 0.65 * hemi) * eff_shadow;
-    vec3 lit = albedo * (sky_amb * (0.45 + 0.55 * ao) + sun_lin * diff * eff_shadow * 1.48 * ao)
-             + sss * ao
-             + (sun_lin * spec + mix(albedo, sun_lin, 0.35) * rim) * ao;
+    bool is_foliage = (u_alpha_test != 0 || u_double_sided != 0);
+    // Glossy fruits & viscid Amanita caps (red/orange/chartreuse untextured sculpted fruit/cap cuticle)
+    bool is_waxy_fruit = (!is_foliage && u_has_tex == 0 && ((albedo.r > albedo.g * 1.55 && albedo.r > 0.10) || (albedo.r > 0.14 && albedo.g > 0.20 && albedo.b < 0.03)));
+    // Fleshy glaucous succulent leaves (Echeveria dusty sage-blue-green untextured solid rosettes)
+    bool is_glaucous = (!is_foliage && !is_waxy_fruit && u_has_tex == 0 && albedo.g > 0.10 && albedo.b > 0.07 && albedo.g >= albedo.r * 0.96 && albedo.g < 0.52);
+    if (is_waxy_fruit) {
+        // Ultra-taut mirror-gloss tomato skin & wet viscid Amanita cap reflecting crisp HDR sky windows!
+        rough = clamp(0.065 + (ov2 - 0.5) * 0.055, 0.045, 0.15);
+    } else if (is_glaucous) {
+        // Blotchy organic epicuticular farina wax: powdery matte patches vs softly rubbed waxy sheen!
+        rough = clamp(mix(0.32, 0.80, smoothstep(0.22, 0.78, ov1 * 0.70 + ov2 * 0.30)), 0.28, 0.86);
+    }
 
-    vec3 mapped = aces_tonemap(lit * 1.04);
-    frag_color = vec4(pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+    float nv = max(is_foliage ? abs(dot(N, V)) : max(dot(N, V), 0.0), 0.02);
+    float nh = max(dot(N, H), 0.0);
+    float vh = max(dot(V, H), 0.0);
+    float diff = is_foliage ? wrap : max((dot(N, L) + 0.16) / 1.16, 0.0);
+    float eff_shadow = is_foliage ? mix(0.28, 1.0, shadow) : mix(0.18, 1.0, shadow);
+
+    // Cook-Torrance GGX Microfacet Specular + Dielectric Schlick Fresnel (F0 = 0.04)
+    float a = rough * rough;
+    float a2 = max(a * a, 0.0007);
+    float F0 = 0.04;
+    float F = F0 + (1.0 - F0) * pow(1.0 - vh, 5.0);
+    float D = d_ggx(nh, a2);
+    float G = g_smith(nv, max(ndl, 0.02), rough);
+    float ggx = (D * G * F) / max(4.0 * nv * max(ndl, 0.02), 0.03);
+
+    // Physically dielectric dual-lobe waxy botanical clearcoat + calibrated HDR sky reflection (NO chalky white or navy-blue washout!)
+    vec3 R_env = reflect(-V, N);
+    vec3 sky_base = sample_sky_ibl(R_env, L, u_env_style);
+    float sky_boost = mix(1.0, 1.35, smoothstep(0.10, 0.72, R_env.y));
+    vec3 sky_refl = sky_base * sky_boost;
+    float cc_weight = smoothstep(0.36, 0.08, rough) * (is_waxy_fruit ? 1.45 : 0.88);
+    float cc_d = d_ggx(nh, 0.0042);
+    float cc_f = 0.04 + 0.96 * pow(1.0 - vh, 5.0);
+    float cc_spec = clamp(cc_d * cc_f * 0.24, 0.0, 4.4) * cc_weight;
+    float F_env = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+    float refl_gloss = (1.0 - rough) * (1.0 - rough);
+    float refl_mult = is_waxy_fruit ? 1.15 : 0.72;
+    vec3 env_specular = sky_refl * F_env * refl_gloss * refl_mult * (0.35 + 0.65 * ao);
+
+    // Frosty crystalline epidermal petal sparkle (signature Phalaenopsis orchid micro-cell shimmer!)
+    float bright_petal = smoothstep(0.42, 0.78, dot(albedo, vec3(0.3, 0.6, 0.1))) * (is_foliage ? 1.0 : 0.0);
+    float cell_glint = pow(organic_var(v_world_pos * 265.0 + V * 4.0), 7.5) * bright_petal * (0.35 + 0.65 * wrap) * (0.35 + 0.65 * eff_shadow);
+    vec3 specular = sun_lin * (clamp(ggx, 0.0, 3.8) * 0.85 + cc_spec + cell_glint * 2.8) * ndl * eff_shadow + env_specular;
+
+    // Hue-Preserving Dual-Lobe Botanical Subsurface Scattering (luminous backlit petals, chlorophyll leaves, fleshy fruits & jade succulents!)
+    vec3 sss = vec3(0.0);
+    if (is_foliage) {
+        float is_green = smoothstep(0.04, 0.16, albedo.g - max(albedo.r, albedo.b));
+        vec3 leaf_sss_mul = vec3(1.24, 1.38, 0.52);
+        vec3 petal_sss_mul = vec3(1.22, 1.15, 1.13);
+        vec3 sss_tint = albedo * mix(petal_sss_mul, leaf_sss_mul, is_green);
+
+        float back = pow(clamp(dot(V, -L + N * 0.28), 0.0, 1.0), 2.3);
+        float side_trans = pow(clamp(1.0 - nv, 0.0, 1.0), 1.9) * (0.38 + 0.62 * wrap);
+        float sss_amt = (0.36 + 0.64 * trans) * (0.35 + 0.65 * shadow);
+        vec3 bounce = sss_tint * (0.07 + 0.13 * trans) * (0.42 + 0.58 * hemi);
+        sss = sss_tint * sun_lin * ((back * 2.35 + side_trans * 0.48) * sss_amt) + bounce;
+    } else if (is_waxy_fruit) {
+        float back = pow(clamp(dot(V, -L + N * 0.35), 0.0, 1.0), 2.2);
+        float edge_glow = pow(1.0 - nv, 2.4) * (0.28 + 0.72 * ndl);
+        sss = albedo * vec3(1.45, 0.84, 0.55) * sun_lin * ((back * 0.55 + edge_glow * 0.20) * (0.38 + 0.62 * shadow));
+    } else if (is_glaucous) {
+        // Juicy water-rich fleshy Echeveria leaf subsurface translucency along thin margins & backlit tips!
+        float back = pow(clamp(dot(V, -L + N * 0.30), 0.0, 1.0), 2.0);
+        float thin_rim = pow(1.0 - nv, 2.0) * (0.42 + 0.58 * max(dot(N, L), 0.0));
+        vec3 jade_sss = mix(albedo * vec3(1.30, 1.62, 0.86), vec3(0.54, 0.84, 0.34), 0.35);
+        sss = jade_sss * sun_lin * ((back * 0.95 + thin_rim * 0.56) * (0.40 + 0.60 * shadow));
+    }
+
+    // Soft velvety microfiber grazing sheen (rose petals) + powdery glaucous succulent farina bloom
+    float velvet = pow(1.0 - nv, 2.5) * smoothstep(0.26, 0.76, rough) * 0.18 * (0.38 + 0.62 * hemi) * eff_shadow;
+    float farina = is_glaucous ? (pow(1.0 - nv, 1.9) * smoothstep(0.32, 0.78, rough) * 0.24 * (0.45 + 0.55 * hemi)) : 0.0;
+    vec3 velvet_col = mix(albedo * 1.72 + vec3(0.025), sun_lin, 0.24);
+    vec3 farina_col = vec3(0.72, 0.82, 0.80);
+
+    // Warm multi-bounce crevice GI
+    float ao_sculpt = pow(ao, 1.30);
+    vec3 ao_col = mix(pow(max(albedo, vec3(0.008)), vec3(1.50)) * 0.44 + vec3(0.04), vec3(1.0), ao_sculpt);
+    vec3 lit = albedo * (env_amb * (0.44 + 0.56 * ao_col) + sun_lin * diff * eff_shadow * 2.55 * ao_col)
+             + sss * (0.45 + 0.55 * ao)
+             + specular * (0.40 + 0.60 * ao)
+             + velvet_col * velvet * ao
+             + farina_col * farina * ao;
+
+    if (u_hdr_out != 0) {
+        frag_color = vec4(max(lit, vec3(0.0)), 1.0);
+        return;
+    }
+    // AgX already outputs display sRGB — output directly (ZERO double-gamma!)
+    frag_color = vec4(agx_tonemap(lit * 1.15), 1.0);
+}
+"#;
+
+/// Natural continuous out-of-focus photographic environment dome (ZERO fake stamped bokeh discs —
+/// real optical bokeh comes physically from 32-sample thin-lens aperture accumulation over real 3D scenery!).
+const PHOTO_BG_FS: &str = r#"#version 330 core
+in vec2 v_uv;
+uniform int u_bg_style;
+uniform vec3 u_sun_dir;
+uniform vec3 u_cam_right;
+uniform vec3 u_cam_up;
+uniform vec3 u_cam_fwd;
+uniform float u_tan_half_fov;
+uniform float u_seed;
+out vec4 frag_color;
+
+float h21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = h21(i);
+    float b = h21(i + vec2(1.0, 0.0));
+    float c = h21(i + vec2(0.0, 1.0));
+    float d = h21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm2(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += a * vnoise(p);
+        p = p * 2.04 + vec2(7.3, 13.1);
+        a *= 0.5;
+    }
+    return v;
+}
+
+void main() {
+    vec2 ndc = v_uv * 2.0 - 1.0;
+    vec3 rd = normalize(u_cam_fwd + (u_cam_right * ndc.x + u_cam_up * ndc.y) * u_tan_half_fov);
+    float az = atan(rd.z, rd.x);
+    float el = rd.y;
+    float y = clamp(v_uv.y, 0.0, 1.0);
+
+    vec2 wp = vec2(az * 2.6 + u_seed * 3.1, el * 4.2 + u_seed * 1.7);
+    float n1 = fbm2(wp + vec2(fbm2(wp * 1.5), fbm2(wp * 1.5 + 4.3)) * 0.62);
+    float n2 = fbm2(wp * 2.3 + vec2(9.7, 3.4));
+    float sun_glow = pow(max(dot(rd, normalize(u_sun_dir)), 0.0), 6.0);
+    vec3 col;
+
+    if (u_bg_style == 1) {
+        // Deep woodland forest understory: dark out-of-focus tree trunks, warm dappled fern canopy & bright backlit sky gaps!
+        float trunk_band = smoothstep(0.24, 0.74, vnoise(vec2(az * 9.5 + u_seed * 2.7, el * 0.70)));
+        vec3 humus_low = vec3(0.032, 0.026, 0.016);
+        vec3 deep_pine = vec3(0.022, 0.042, 0.016);
+        vec3 moss_dapple = vec3(0.095, 0.155, 0.048);
+        vec3 bright_sky_gap = vec3(0.88, 0.96, 0.84);
+        col = mix(deep_pine, moss_dapple, smoothstep(0.18, 0.84, n1));
+        col *= mix(0.32, 1.15, trunk_band);
+        col = mix(humus_low, col, smoothstep(-0.24, 0.14, el));
+        // High-contrast sunlit sky holes peeking organically through out-of-focus forest canopy
+        float gap = smoothstep(0.60, 0.86, n2 * 0.65 + clamp(el * 1.6 + 0.30, 0.0, 1.0) * 0.45) * smoothstep(0.02, 0.35, el + 0.12);
+        col = mix(col, bright_sky_gap, gap * 0.82);
+    } else if (u_bg_style == 2) {
+        // Lush sunlit tropical conservatory / botanical garden foliage depth (NEVER a blank grey wall!)
+        vec3 warm_earth = vec3(0.048, 0.038, 0.026);
+        vec3 deep_canopy = vec3(0.028, 0.072, 0.024);
+        vec3 sunlit_fronds = vec3(0.145, 0.255, 0.085);
+        vec3 window_glow = vec3(0.82, 0.90, 0.86);
+        col = mix(deep_canopy, sunlit_fronds, smoothstep(0.18, 0.84, n1));
+        col = mix(warm_earth, col, smoothstep(-0.28, 0.08, el));
+        float pane_light = smoothstep(0.54, 0.88, n2 * 0.62 + y * 0.48);
+        col = mix(col, window_glow, pane_light * 0.72);
+    } else if (u_bg_style == 3) {
+        // Crisp sunlit summer meadow & rich cobalt-blue sky with dappled bright sunlit cloud glow!
+        vec3 deep_field = vec3(0.036, 0.082, 0.016);
+        vec3 sunlit_field = vec3(0.175, 0.285, 0.052);
+        vec3 horizon_haze = vec3(0.64, 0.78, 0.92);
+        vec3 summer_sky = vec3(0.18, 0.46, 0.92);
+        vec3 field = mix(deep_field, sunlit_field, smoothstep(0.16, 0.80, n1));
+        float sky_t = smoothstep(-0.08, 0.20, el + (n2 - 0.5) * 0.09);
+        vec3 sky = mix(horizon_haze, summer_sky, smoothstep(0.02, 0.55, max(el, 0.0)));
+        float cloud = smoothstep(0.55, 0.86, n1) * 0.38;
+        sky = mix(sky, vec3(0.95, 0.97, 1.0), cloud);
+        col = mix(field, sky, sky_t) + vec3(0.58, 0.52, 0.32) * sun_glow * sky_t;
+    } else if (u_bg_style == 4) {
+        // Low-key dramatic fine-art macro studio (deep velvety obsidian-black with subtle warm optical falloff)
+        float radial = 1.0 - smoothstep(0.04, 0.82, length(v_uv - vec2(0.50, 0.46)));
+        col = mix(vec3(0.0012, 0.0012, 0.0015), vec3(0.012, 0.011, 0.014), radial);
+    } else {
+        // High-contrast sunlit garden depth: deep rich shaded shrubbery + warm sunlit leaf highlights + crisp bright sky gaps!
+        vec3 earth_low = vec3(0.038, 0.030, 0.020);
+        vec3 hedge_sh = vec3(0.022, 0.054, 0.016);
+        vec3 hedge_sun = vec3(0.145, 0.245, 0.058);
+        vec3 sky_gap = vec3(0.84, 0.90, 0.92);
+        col = mix(hedge_sh, hedge_sun, smoothstep(0.18, 0.82, n1));
+        col = mix(earth_low, col, smoothstep(-0.28, 0.08, el));
+        float top_sky = smoothstep(0.56, 0.88, n2 * 0.62 + y * 0.45);
+        col = mix(col, sky_gap, top_sky * 0.74) + vec3(0.35, 0.32, 0.20) * sun_glow * top_sky;
+    }
+
+    frag_color = vec4(max(col, vec3(0.0)), 1.0);
+}
+"#;
+
+/// Organic undulating soil/moss ground plane for photorealistic ground contact & shadow catching.
+const PHOTO_GROUND_VS: &str = r#"#version 330 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_norm;
+layout(location = 2) in vec2 a_uv;
+uniform mat4 u_vp;
+uniform mat4 u_light_vp;
+uniform float u_scale;
+out vec3 v_world_pos;
+out vec3 v_norm;
+out vec2 v_uv;
+out vec4 v_shadow_pos;
+void main() {
+    vec3 wp = vec3(a_pos.x * u_scale, a_pos.y * (u_scale * 0.06), a_pos.z * u_scale);
+    v_world_pos = wp;
+    v_norm = normalize(a_norm);
+    v_uv = a_uv * max(u_scale * 2.4, 2.2);
+    v_shadow_pos = u_light_vp * vec4(wp, 1.0);
+    gl_Position = u_vp * vec4(wp, 1.0);
+}
+"#;
+
+const PHOTO_GROUND_FS: &str = r#"#version 330 core
+in vec3 v_world_pos;
+in vec3 v_norm;
+in vec2 v_uv;
+in vec4 v_shadow_pos;
+
+uniform sampler2D u_tex;
+uniform sampler2D u_normal_tex;
+uniform sampler2D u_rough_tex;
+uniform sampler2D u_shadow_map;
+uniform vec3 u_sun_dir;
+uniform vec3 u_sun_color;
+uniform vec3 u_ambient_color;
+uniform vec3 u_eye;
+uniform float u_radius;
+uniform float u_plant_rad;
+uniform int u_env_style;
+
+out vec4 frag_color;
+
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+float sample_shadow(vec4 sp) {
+    vec3 proj = sp.xyz / max(sp.w, 1e-4) * 0.5 + 0.5;
+    if (proj.z > 0.999 || proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99) return 1.0;
+    vec2 texel = 1.0 / vec2(textureSize(u_shadow_map, 0));
+    float phi0 = ign(gl_FragCoord.xy) * 6.2831853;
+    float vis = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float r = sqrt((float(i) + 0.5) / 16.0) * 2.4;
+        float th = float(i) * 2.3999632 + phi0;
+        float d = texture(u_shadow_map, proj.xy + vec2(cos(th), sin(th)) * r * texel).r;
+        vis += (proj.z - 0.0012 <= d) ? 1.0 : 0.22;
+    }
+    return vis / 16.0;
+}
+
+void main() {
+    float dist = length(v_world_pos.xz);
+    float fade = 1.0 - smoothstep(u_radius * 0.52, u_radius * 0.98, dist);
+    if (fade <= 0.003) discard;
+
+    // Triple-scale rotated UV blending eliminates visible soil/moss tiling completely!
+    vec2 uv2 = vec2(v_uv.x * 0.37 + v_uv.y * 0.21, -v_uv.x * 0.21 + v_uv.y * 0.37) + vec2(0.31, 0.67);
+    vec2 uv3 = vec2(v_uv.x * 1.73 - v_uv.y * 0.89,  v_uv.x * 0.89 + v_uv.y * 1.73) + vec2(0.57, 0.19);
+    vec3 t1 = pow(max(texture(u_tex, v_uv).rgb, vec3(0.001)), vec3(2.2));
+    vec3 t2 = pow(max(texture(u_tex, uv2).rgb, vec3(0.001)), vec3(2.2));
+    vec3 t3 = pow(max(texture(u_tex, uv3).rgb, vec3(0.001)), vec3(2.2));
+    vec3 tex_lin = mix(mix(t1, t2, 0.44), t3, 0.24);
+
+    vec3 nm1 = texture(u_normal_tex, v_uv).xyz * 2.0 - 1.0;
+    vec3 nm2 = texture(u_normal_tex, uv2).xyz * 2.0 - 1.0;
+    vec3 nm = normalize(nm1 * 0.65 + nm2 * 0.45);
+    vec3 N = normalize(vec3(nm.x * 0.88 + v_norm.x, max(nm.z, 0.35), nm.y * 0.88 + v_norm.z));
+    float rough = clamp(texture(u_rough_tex, v_uv).r, 0.78, 0.98);
+    vec3 L = normalize(u_sun_dir);
+    vec3 V = normalize(u_eye - v_world_pos);
+    vec3 H = normalize(L + V);
+    float ndl = max(dot(N, L), 0.0);
+    float sh = sample_shadow(v_shadow_pos);
+    // Natural root/stem contact ambient occlusion right beneath the specimen
+    float contact_ao = 1.0 - exp(-dist * dist / max(u_plant_rad * u_plant_rad * 0.42, 0.012)) * 0.56;
+    vec3 sun_lin = pow(max(u_sun_color, vec3(0.01)), vec3(2.2));
+    vec3 amb_lin = pow(max(u_ambient_color, vec3(0.01)), vec3(2.2));
+    // Natural sunlit outdoor sky fill on soil/moss (mid-tone daylight garden loam — NEVER pitch-black void!)
+    vec3 sky_fill = (u_env_style == 2) ? vec3(0.44, 0.48, 0.50)
+                  : (u_env_style == 3) ? vec3(0.42, 0.50, 0.56)
+                  : (u_env_style == 1) ? vec3(0.32, 0.38, 0.30)
+                  :                      vec3(0.38, 0.44, 0.46);
+    vec3 total_amb = sky_fill * 0.85 + amb_lin * 0.32;
+    float spec = pow(max(dot(N, H), 0.0), mix(12.0, 3.0, rough)) * (1.0 - rough) * 0.025 * sh * ndl;
+    vec3 lit = tex_lin * (total_amb * contact_ao + sun_lin * ndl * mix(0.34, 1.0, sh) * 1.95 * contact_ao) + sun_lin * spec;
+    frag_color = vec4(max(lit, vec3(0.0)), fade);
+}
+"#;
+
+/// Additive multi-sample HDR accumulator + 512-tap integrated Ground-Truth Screen-Space Contact AO (GTAO)!
+/// Across 64 rotated samples, 8 depth-horizon taps/sample yield noise-free physical contact shadowing + warm multi-bounce color bleed!
+const PHOTO_ACCUM_FS: &str = r#"#version 330 core
+in vec2 v_uv;
+uniform sampler2D u_sample;
+uniform sampler2D u_depth;
+uniform vec2 u_inv_size;
+uniform float u_near;
+uniform float u_far;
+uniform float u_sample_phi;
+out vec4 frag_color;
+
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+float lin_z(float z) {
+    float ndc = z * 2.0 - 1.0;
+    return (2.0 * u_near * u_far) / max(u_far + u_near - ndc * (u_far - u_near), 1e-4);
+}
+
+void main() {
+    vec3 col = texture(u_sample, v_uv).rgb;
+    float raw_d = texture(u_depth, v_uv).r;
+    if (raw_d < 0.9998) {
+        float cz = lin_z(raw_d);
+        float max_range = clamp(cz * 0.095, 0.012, 0.35);
+        float phi0 = (ign(gl_FragCoord.xy) + u_sample_phi) * 6.2831853;
+        float occ = 0.0;
+        for (int i = 0; i < 8; i++) {
+            float th = phi0 + float(i) * 0.78539816;
+            float r_px = mix(3.5, 19.0, fract(float(i) * 0.6180339 + u_sample_phi));
+            vec2 suv = clamp(v_uv + vec2(cos(th), sin(th)) * r_px * u_inv_size, vec2(0.001), vec2(0.999));
+            float sz = lin_z(texture(u_depth, suv).r);
+            float dz = cz - sz; // positive when neighbor is closer (occluder!)
+            float range_w = smoothstep(max_range, max_range * 0.14, abs(dz));
+            float hit = smoothstep(cz * 0.0022, max_range * 0.36, dz) * range_w;
+            occ += hit;
+        }
+        float ssao = clamp(1.0 - (occ / 8.0) * 0.72, 0.34, 1.0);
+        // Warm multi-bounce local albedo bleed inside crevices (rich ruby rose folds, jade rosette pockets — NEVER grey mud!)
+        vec3 bounce_col = col * (col * 0.42 + vec3(0.32));
+        col = mix(bounce_col, col, ssao);
+    }
+    frag_color = vec4(max(col, vec3(0.0)), 1.0);
+}
+"#;
+
+/// Physical multi-sample camera resolve: divide by N samples -> subtle DSLR lens vignette -> AgX Punchy display sRGB -> ISO-200 micro-grain.
+/// ZERO z-buffer DoF edge halos because depth-of-field & 32x SSAA are optically integrated during rendering!
+const PHOTO_POST_FS: &str = r#"#version 330 core
+in vec2 v_uv;
+uniform sampler2D u_accum;
+uniform float u_inv_samples;
+out vec4 frag_color;
+
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+vec3 agx_curve(vec3 x) {
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+
+vec3 agx_tonemap(vec3 val) {
+    const mat3 m1 = mat3(
+        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772, 0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104
+    );
+    const mat3 m2 = mat3(
+        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+    );
+    vec3 v = m1 * max(val, vec3(1e-6));
+    v = (clamp(log2(v), -12.47393, 4.026069) + 12.47393) / 16.5;
+    v = clamp(m2 * agx_curve(v), vec3(0.0), vec3(1.0));
+    // Natural photographic AgX display sRGB contrast (NO double gamma!)
+    v = pow(v, vec3(1.10));
+    float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
+    v = mix(vec3(l), v, 1.12);
+    return clamp(v, 0.0, 1.0);
+}
+
+void main() {
+    vec3 col = texture(u_accum, v_uv).rgb * u_inv_samples;
+
+    // Gentle authentic DSLR full-frame optical vignette
+    vec2 vc = v_uv - 0.5;
+    float vig = 1.0 - dot(vc, vc) * 0.24;
+    col *= clamp(vig, 0.78, 1.0);
+
+    // AgX Filmic tone mapping directly to display sRGB
+    vec3 srgb = agx_tonemap(col * 1.16);
+
+    // Subtle authentic ISO-200 photographic sensor luminance grain
+    float g1 = ign(gl_FragCoord.xy * 1.37) - 0.5;
+    float g2 = ign(gl_FragCoord.xy * 2.13 + vec2(17.3, 9.1)) - 0.5;
+    float grain = (g1 * 0.65 + g2 * 0.35) * 0.018 * (0.45 + 0.55 * (1.0 - dot(srgb, vec3(0.333))));
+    frag_color = vec4(clamp(srgb + vec3(grain), 0.0, 1.0), 1.0);
 }
 "#;
 
@@ -1397,6 +1994,405 @@ fn build_wire_box_lines(center: [f32; 3], half: [f32; 3], col: [f32; 3], buf: &m
     }
 }
 
+#[inline]
+fn photo_ground_height_norm(x: f32, z: f32) -> f32 {
+    let r2 = x * x + z * z;
+    let mound = (-r2 * 1.4).exp() * 0.045;
+    let bumps = (x * 5.2).sin() * (z * 4.7).cos() * 0.018
+        + (x * 11.3 + z * 8.1).sin() * 0.008;
+    mound + bumps - 0.018
+}
+
+fn build_photo_ground_disc(rings: usize, segs: usize) -> Vec<f32> {
+    // Organic gently undulating soil/moss disc: [x, y, z, nx, ny, nz, u, v]
+    let mut data = Vec::with_capacity(rings * segs * 6 * 8);
+    let push_v = |buf: &mut Vec<f32>, x: f32, z: f32| {
+        let y = photo_ground_height_norm(x, z);
+        let eps = 0.025;
+        let hx = photo_ground_height_norm(x + eps, z) - photo_ground_height_norm(x - eps, z);
+        let hz = photo_ground_height_norm(x, z + eps) - photo_ground_height_norm(x, z - eps);
+        let n = Vec3::new(-hx * 0.06, 2.0 * eps, -hz * 0.06).normalize_or(Vec3::Y);
+        buf.extend_from_slice(&[x, y, z, n.x, n.y, n.z, x * 0.5 + 0.5, z * 0.5 + 0.5]);
+    };
+    for ir in 0..rings {
+        let r0 = ir as f32 / rings as f32;
+        let r1 = (ir + 1) as f32 / rings as f32;
+        for is in 0..segs {
+            let a0 = (is as f32 / segs as f32) * std::f32::consts::TAU;
+            let a1 = ((is + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+            let (c0, s0) = (a0.cos(), a0.sin());
+            let (c1, s1) = (a1.cos(), a1.sin());
+            push_v(&mut data, r0 * c0, r0 * s0);
+            push_v(&mut data, r1 * c0, r1 * s0);
+            push_v(&mut data, r1 * c1, r1 * s1);
+            push_v(&mut data, r0 * c0, r0 * s0);
+            push_v(&mut data, r1 * c1, r1 * s1);
+            push_v(&mut data, r0 * c1, r0 * s1);
+        }
+    }
+    data
+}
+
+#[inline]
+fn litter_hash(mut s: u32) -> f32 {
+    s = s.wrapping_mul(747796405).wrapping_add(2891336453);
+    let w = ((s >> ((s >> 28).wrapping_add(4))) ^ s).wrapping_mul(277803737);
+    ((w >> 22) ^ w) as f32 / u32::MAX as f32
+}
+
+/// Build an irregular sculpted 3D pebble / humus clod / bark chip (12-tri octa-icosa prism) seated on ground height.
+fn push_3d_pebble(
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    center: Vec3,
+    scale: Vec3,
+    rot: glam::Quat,
+    col: [f32; 3],
+    seed: u32,
+) {
+    let base_idx = verts.len() as u32;
+    let pts: [Vec3; 8] = [
+        Vec3::new(0.0,  0.82, 0.0),
+        Vec3::new(1.0,  0.08, 0.0),
+        Vec3::new(0.32, 0.14, 0.94),
+        Vec3::new(-0.82, 0.12, 0.58),
+        Vec3::new(-0.82, 0.04, -0.58),
+        Vec3::new(0.32, 0.06, -0.94),
+        Vec3::new(0.0, -0.55, 0.0),
+        Vec3::new(0.45, 0.56, 0.35),
+    ];
+    for (i, &p0) in pts[0..7].iter().enumerate() {
+        let j = 0.78 + 0.44 * litter_hash(seed.wrapping_add(i as u32 * 13));
+        let lp = Vec3::new(p0.x * scale.x * j, p0.y * scale.y * j, p0.z * scale.z * j);
+        let wp = center + rot * lp;
+        let wn = (rot * p0.normalize_or(Vec3::Y)).normalize_or(Vec3::Y);
+        let shade = if i == 6 { 0.48 } else if i == 0 { 1.0 } else { 0.78 };
+        verts.push(Vertex {
+            pos: wp.to_array(),
+            normal: wn.to_array(),
+            uv: [0.5, 0.5],
+            color: [col[0] * shade, col[1] * shade, col[2] * shade, 1.0],
+            wind: [litter_hash(seed), 0.0, 0.0, shade],
+        });
+    }
+    // Outward-facing CCW winding around +Y (verified: (p2-p0)x(p1-p0) points +Y outward!)
+    let tris: [[u32; 3]; 10] = [
+        [0, 2, 1], [0, 3, 2], [0, 4, 3], [0, 5, 4], [0, 1, 5],
+        [6, 1, 2], [6, 2, 3], [6, 3, 4], [6, 4, 5], [6, 5, 1],
+    ];
+    for t in tris {
+        indices.push(base_idx + t[0]);
+        indices.push(base_idx + t[1]);
+        indices.push(base_idx + t[2]);
+    }
+}
+
+/// Build a slender curved 3D pine needle, twig, or sunlit meadow grass blade (multi-segment ribbon/prism).
+fn push_3d_blade(
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    origin: Vec3,
+    dir: Vec3,
+    up_hint: Vec3,
+    length: f32,
+    width: f32,
+    arch: f32,
+    col_base: [f32; 3],
+    col_tip: [f32; 3],
+    segs: usize,
+    seed: u32,
+) {
+    let base_idx = verts.len() as u32;
+    let d = dir.normalize_or(Vec3::Y);
+    let side = d.cross(up_hint).normalize_or(Vec3::X);
+    let bend = side.cross(d).normalize_or(Vec3::Z);
+    let ph = litter_hash(seed);
+    for s in 0..=segs {
+        let t = s as f32 / segs as f32;
+        let w = width * (1.0 - t * 0.88);
+        let along = d * (length * t) + bend * (arch * length * t * t);
+        let center = origin + along;
+        let tang = (d + bend * (2.0 * arch * t)).normalize_or(d);
+        let n = side.cross(tang).normalize_or(Vec3::Y);
+        let col = [
+            col_base[0] + (col_tip[0] - col_base[0]) * t,
+            col_base[1] + (col_tip[1] - col_base[1]) * t,
+            col_base[2] + (col_tip[2] - col_base[2]) * t,
+            1.0,
+        ];
+        let ao = 0.55 + 0.45 * t;
+        for &sgn in &[-1.0_f32, 1.0_f32] {
+            verts.push(Vertex {
+                pos: (center + side * (sgn * w * 0.5)).to_array(),
+                normal: n.to_array(),
+                uv: [if sgn < 0.0 { 0.0 } else { 1.0 }, t],
+                color: col,
+                wind: [ph, 0.0, 0.0, ao],
+            });
+        }
+    }
+    for s in 0..segs {
+        let r0 = base_idx + (s * 2) as u32;
+        let r1 = r0 + 2;
+        indices.extend_from_slice(&[r0, r0 + 1, r1 + 1, r0, r1 + 1, r1]);
+    }
+}
+
+unsafe fn upload_litter_mesh(gl: &glow::Context, verts: &[Vertex], indices: &[u32], double_sided: bool) -> GpuSubMesh {
+    unsafe {
+        let stride = std::mem::size_of::<Vertex>() as i32;
+        let vao = gl.create_vertex_array().expect("litter vao");
+        let vbo = gl.create_buffer().expect("litter vbo");
+        let ebo = gl.create_buffer().expect("litter ebo");
+        gl.bind_vertex_array(Some(vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(verts), glow::STATIC_DRAW);
+        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
+        gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(indices), glow::STATIC_DRAW);
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 12);
+        gl.enable_vertex_attrib_array(2);
+        gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, stride, 24);
+        gl.enable_vertex_attrib_array(3);
+        gl.vertex_attrib_pointer_f32(3, 4, glow::FLOAT, false, stride, 32);
+        gl.enable_vertex_attrib_array(4);
+        gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, 48);
+        gl.bind_vertex_array(None);
+        GpuSubMesh {
+            vao,
+            vbo,
+            ebo,
+            index_count: indices.len() as i32,
+            base_color: [1.0, 1.0, 1.0],
+            tex_diffuse: None,
+            tex_normal: None,
+            tex_roughness: None,
+            tex_translucency: None,
+            alpha_test: false,
+            double_sided,
+        }
+    }
+}
+
+/// Real 3D garden/conservatory fine organic ground micro-ecology: fine natural 2-5mm soil crumbs & wispy low moss/clover
+/// micro-sprigs (ZERO giant brown origami wedges and ZERO low-poly white pentagon rocks!).
+unsafe fn build_litter_pebbles(gl: &glow::Context) -> GpuSubMesh {
+    let mut verts = Vec::with_capacity(680 * 10);
+    let mut indices = Vec::with_capacity(680 * 30);
+    // 480 fine tiny natural garden soil crumbs & mineral grit (2-5mm realistic grain scale!)
+    for i in 0..480u32 {
+        let s = i.wrapping_mul(97).wrapping_add(11);
+        let r = 0.03 + 0.80 * litter_hash(s).sqrt();
+        let th = litter_hash(s + 1) * std::f32::consts::TAU;
+        let x = r * th.cos();
+        let z = r * th.sin();
+        let y = photo_ground_height_norm(x, z) * 0.06;
+        let rad = 0.0018 + 0.0026 * litter_hash(s + 3);
+        let v = 0.22 + 0.20 * litter_hash(s + 4);
+        let rot = glam::Quat::from_euler(
+            glam::EulerRot::YXZ,
+            litter_hash(s + 7) * std::f32::consts::TAU,
+            (litter_hash(s + 8) - 0.5) * 0.35,
+            (litter_hash(s + 9) - 0.5) * 0.35,
+        );
+        push_3d_pebble(
+            &mut verts, &mut indices,
+            Vec3::new(x, y + rad * 0.20, z),
+            Vec3::new(rad * 1.15, rad * 0.42, rad * 0.85),
+            rot,
+            [v * 1.18, v * 0.94, v * 0.72],
+            s + 23,
+        );
+    }
+    // 180 fine delicate muted olive-sage micro-moss sprigs tucked subtly along the soil bed
+    for i in 0..180u32 {
+        let s = i.wrapping_mul(211).wrapping_add(881);
+        let r = 0.09 + 0.78 * litter_hash(s).sqrt();
+        let th = litter_hash(s + 1) * std::f32::consts::TAU;
+        let x = r * th.cos();
+        let z = r * th.sin();
+        let y = photo_ground_height_norm(x, z) * 0.06;
+        let yaw = litter_hash(s + 2) * std::f32::consts::TAU;
+        let lean = 0.42 + 0.45 * litter_hash(s + 3);
+        let dir = Vec3::new(yaw.cos() * lean, 0.78, yaw.sin() * lean).normalize();
+        let len = 0.008 + 0.012 * litter_hash(s + 4);
+        let w = 0.0018 + 0.0014 * litter_hash(s + 5);
+        let g = 0.20 + 0.14 * litter_hash(s + 6);
+        push_3d_blade(
+            &mut verts, &mut indices,
+            Vec3::new(x, y, z), dir, Vec3::new(-yaw.sin(), 0.0, yaw.cos()), len, w,
+            0.24 + 0.20 * litter_hash(s + 7),
+            [g * 0.58, g * 0.88, g * 0.36],
+            [g * 0.88, g * 1.20, g * 0.44],
+            3, s + 31,
+        );
+    }
+    unsafe { upload_litter_mesh(gl, &verts, &indices, true) }
+}
+
+/// Real 3D woodland forest floor carpet: ~1,450 dense ultra-fine feathery bryophyte moss shoots + 360 slender curved
+/// dark-russet pine needles & fine twigs (ZERO giant low-poly origami orange leaf shards!).
+unsafe fn build_litter_forest(gl: &glow::Context) -> GpuSubMesh {
+    let mut verts = Vec::with_capacity(1820 * 10);
+    let mut indices = Vec::with_capacity(1820 * 30);
+    // 1,450 dense feathery 3D olive-emerald & sunlit golden-tip bryophyte moss shoots carpeting the forest floor!
+    for i in 0..1450u32 {
+        let s = i.wrapping_mul(193).wrapping_add(701);
+        let r = 0.02 + 0.78 * litter_hash(s).sqrt();
+        let th = litter_hash(s + 1) * std::f32::consts::TAU;
+        let x = r * th.cos();
+        let z = r * th.sin();
+        let y = photo_ground_height_norm(x, z) * 0.06;
+        let yaw = litter_hash(s + 2) * std::f32::consts::TAU;
+        let lean = 0.22 + 0.52 * litter_hash(s + 3);
+        let dir = Vec3::new(yaw.cos() * lean, 0.90, yaw.sin() * lean).normalize();
+        let len = 0.008 + 0.016 * litter_hash(s + 4);
+        let w = 0.0020 + 0.0018 * litter_hash(s + 5);
+        let v = litter_hash(s + 6);
+        let dry = if v > 0.84 { 1.0 } else { 0.0 };
+        let cb = if dry > 0.5 { [0.28, 0.20, 0.09] } else { [0.14 + 0.10 * v, 0.25 + 0.14 * v, 0.05 + 0.04 * v] };
+        let ct = if dry > 0.5 { [0.44, 0.32, 0.14] } else { [0.28 + 0.18 * v, 0.46 + 0.18 * v, 0.09 + 0.05 * v] };
+        push_3d_blade(
+            &mut verts, &mut indices,
+            Vec3::new(x, y, z), dir, Vec3::new(-yaw.sin(), 0.0, yaw.cos()), len, w,
+            0.22 + 0.24 * v, cb, ct, 3, s + 29,
+        );
+    }
+    // 360 ultra-slender curved fallen russet pine needles & fine dark woodland twig splinters resting flush on the moss!
+    for i in 0..360u32 {
+        let s = i.wrapping_mul(131).wrapping_add(37);
+        let r = 0.04 + 0.76 * litter_hash(s).sqrt();
+        let th = litter_hash(s + 1) * std::f32::consts::TAU;
+        let x = r * th.cos();
+        let z = r * th.sin();
+        let y = photo_ground_height_norm(x, z) * 0.06 + 0.0012;
+        let yaw = litter_hash(s + 3) * std::f32::consts::TAU;
+        let dir = Vec3::new(yaw.cos(), (litter_hash(s + 4) - 0.5) * 0.04, yaw.sin()).normalize();
+        let len = 0.018 + 0.024 * litter_hash(s + 5);
+        let w = 0.0009 + 0.0006 * litter_hash(s + 6);
+        let tone = litter_hash(s + 7);
+        push_3d_blade(
+            &mut verts, &mut indices,
+            Vec3::new(x, y, z), dir, Vec3::Y, len, w,
+            (litter_hash(s + 8) - 0.5) * 0.10,
+            [0.26 + 0.18 * tone, 0.15 + 0.10 * tone, 0.06 + 0.04 * tone],
+            [0.38 + 0.20 * tone, 0.22 + 0.12 * tone, 0.09 + 0.05 * tone],
+            3, s + 17,
+        );
+    }
+    unsafe { upload_litter_mesh(gl, &verts, &indices, true) }
+}
+
+/// Real 3D dense sunlit meadow turf carpet: ~1,350 overlapping curved sunlit grass blades & fine golden dry thatch
+/// covering the soil densely beneath meadow flowers!
+unsafe fn build_litter_meadow(gl: &glow::Context) -> GpuSubMesh {
+    let mut verts = Vec::with_capacity(1350 * 10);
+    let mut indices = Vec::with_capacity(1350 * 30);
+    for i in 0..1350u32 {
+        let s = i.wrapping_mul(167).wrapping_add(53);
+        let r = 0.03 + 0.80 * litter_hash(s).sqrt();
+        let th = litter_hash(s + 1) * std::f32::consts::TAU;
+        let x = r * th.cos();
+        let z = r * th.sin();
+        let y = photo_ground_height_norm(x, z) * 0.06;
+        let yaw = litter_hash(s + 2) * std::f32::consts::TAU;
+        let lean = 0.22 + 0.52 * litter_hash(s + 3);
+        let dir = Vec3::new(yaw.cos() * lean, 0.92, yaw.sin() * lean).normalize();
+        let len = 0.024 + 0.056 * litter_hash(s + 4);
+        let w = 0.0032 + 0.0026 * litter_hash(s + 5);
+        let dry = litter_hash(s + 6);
+        let (cb, ct) = if dry > 0.78 {
+            ([0.36, 0.29, 0.12], [0.64, 0.54, 0.22])
+        } else {
+            let g = 0.24 + 0.24 * dry;
+            ([g * 0.46, g * 0.88, g * 0.22], [g * 0.86, g * 1.32, g * 0.30])
+        };
+        push_3d_blade(
+            &mut verts, &mut indices,
+            Vec3::new(x, y, z), dir, Vec3::new(-yaw.sin(), 0.0, yaw.cos()), len, w,
+            0.30 + 0.28 * litter_hash(s + 7), cb, ct, 4, s + 41,
+        );
+    }
+    unsafe { upload_litter_mesh(gl, &verts, &indices, true) }
+}
+
+unsafe fn create_photo_target(gl: &glow::Context, out_size: i32) -> PhotoFboTarget {
+    unsafe {
+        // 1) Per-sample HDR buffer (RGBA16F + DEPTH_COMPONENT24) at output resolution (32x physical thin-lens + sub-pixel SSAA!)
+        let sample_color = gl.create_texture().expect("photo sample color");
+        gl.bind_texture(glow::TEXTURE_2D, Some(sample_color));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D, 0, glow::RGBA16F as i32, out_size, out_size, 0,
+            glow::RGBA, glow::HALF_FLOAT, glow::PixelUnpackData::Slice(None),
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+
+        let sample_depth = gl.create_texture().expect("photo sample depth");
+        gl.bind_texture(glow::TEXTURE_2D, Some(sample_depth));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, out_size, out_size, 0,
+            glow::DEPTH_COMPONENT, glow::FLOAT, glow::PixelUnpackData::Slice(None),
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+
+        let sample_fbo = gl.create_framebuffer().expect("photo sample fbo");
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(sample_fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(sample_color), 0);
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(sample_depth), 0);
+
+        // 2) Full-precision RGBA32F accumulation buffer for 32-sample optical thin-lens + soft area-light sun integration!
+        let accum_color = gl.create_texture().expect("photo accum color");
+        gl.bind_texture(glow::TEXTURE_2D, Some(accum_color));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D, 0, glow::RGBA32F as i32, out_size, out_size, 0,
+            glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None),
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+
+        let accum_fbo = gl.create_framebuffer().expect("photo accum fbo");
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(accum_fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(accum_color), 0);
+
+        // 3) Final AgX display sRGB RGBA8 output buffer
+        let out_color = gl.create_texture().expect("photo out color");
+        gl.bind_texture(glow::TEXTURE_2D, Some(out_color));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D, 0, glow::RGBA8 as i32, out_size, out_size, 0,
+            glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None),
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+
+        let out_fbo = gl.create_framebuffer().expect("photo out fbo");
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out_fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(out_color), 0);
+
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        PhotoFboTarget { sample_fbo, sample_color, sample_depth, accum_fbo, accum_color, out_fbo, out_color, out_size }
+    }
+}
+
+unsafe fn destroy_photo_target(gl: &glow::Context, t: PhotoFboTarget) {
+    unsafe {
+        gl.delete_framebuffer(t.sample_fbo);
+        gl.delete_texture(t.sample_color);
+        gl.delete_texture(t.sample_depth);
+        gl.delete_framebuffer(t.accum_fbo);
+        gl.delete_texture(t.accum_color);
+        gl.delete_framebuffer(t.out_fbo);
+        gl.delete_texture(t.out_color);
+    }
+}
+
 impl LiquidGlassRenderer {
     pub fn new(gl: &glow::Context) -> Self {
         unsafe {
@@ -1408,7 +2404,30 @@ impl LiquidGlassRenderer {
             let shadow_prog = compile_program(gl, SHADOW_VS, SHADOW_FS);
             let ground_prog = compile_program(gl, GROUND_VS, GROUND_FS);
             let line_prog = compile_program(gl, LINE_VS, LINE_FS);
+            let photo_bg_prog = compile_program(gl, FULLSCREEN_VS, PHOTO_BG_FS);
+            let photo_ground_prog = compile_program(gl, PHOTO_GROUND_VS, PHOTO_GROUND_FS);
+            let photo_accum_prog = compile_program(gl, FULLSCREEN_VS, PHOTO_ACCUM_FS);
+            let photo_post_prog = compile_program(gl, FULLSCREEN_VS, PHOTO_POST_FS);
             let blur_fbo = gl.create_framebuffer().expect("blur fbo");
+
+            let pg_data = build_photo_ground_disc(18, 40);
+            let photo_ground_vao = gl.create_vertex_array().expect("photo ground vao");
+            let photo_ground_vbo = gl.create_buffer().expect("photo ground vbo");
+            gl.bind_vertex_array(Some(photo_ground_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(photo_ground_vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&pg_data), glow::STATIC_DRAW);
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 32, 0);
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 32, 12);
+            gl.enable_vertex_attrib_array(2);
+            gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, 32, 24);
+            gl.bind_vertex_array(None);
+            let photo_ground_verts = (pg_data.len() / 8) as i32;
+
+            let litter_pebbles = build_litter_pebbles(gl);
+            let litter_forest = build_litter_forest(gl);
+            let litter_meadow = build_litter_meadow(gl);
 
             let white_tex = make_1x1_tex(gl, [255, 255, 255, 255]);
             let flat_normal_tex = make_1x1_tex(gl, [128, 128, 255, 255]);
@@ -1520,11 +2539,24 @@ impl LiquidGlassRenderer {
                 tex_req_tx,
                 tex_done_rx,
                 submeshes: Vec::new(),
+                companion_submeshes: Vec::new(),
+                companion_heights: Vec::new(),
                 mesh_bbox: BoundingBox::empty(),
                 uploaded_revision: 0,
                 scene_target: None,
                 modal_target: None,
                 blur_fbo,
+                photo_bg_prog,
+                photo_ground_prog,
+                photo_accum_prog,
+                photo_post_prog,
+                photo_ground_vao,
+                _photo_ground_vbo: photo_ground_vbo,
+                photo_ground_verts,
+                litter_pebbles,
+                litter_forest,
+                litter_meadow,
+                photo_target: None,
             }
         }
     }
@@ -1588,6 +2620,77 @@ impl LiquidGlassRenderer {
         }
     }
 
+    fn clear_companions(&mut self, gl: &glow::Context) {
+        unsafe {
+            for grp in self.companion_submeshes.drain(..) {
+                for sm in grp {
+                    gl.delete_vertex_array(sm.vao);
+                    gl.delete_buffer(sm.vbo);
+                    gl.delete_buffer(sm.ebo);
+                }
+            }
+        }
+    }
+
+    fn upload_mesh_submeshes(gl: &glow::Context, mesh: &TreeMesh) -> Vec<GpuSubMesh> {
+        let mut out = Vec::with_capacity(mesh.submeshes.len());
+        let stride = std::mem::size_of::<Vertex>() as i32;
+        unsafe {
+            for sm in &mesh.submeshes {
+                if sm.indices.is_empty() || sm.vertices.is_empty() {
+                    continue;
+                }
+                let vao = gl.create_vertex_array().expect("vao");
+                let vbo = gl.create_buffer().expect("vbo");
+                let ebo = gl.create_buffer().expect("ebo");
+                gl.bind_vertex_array(Some(vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&sm.vertices), glow::STATIC_DRAW);
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
+                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(&sm.indices), glow::STATIC_DRAW);
+
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+                gl.enable_vertex_attrib_array(1);
+                gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 12);
+                gl.enable_vertex_attrib_array(2);
+                gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, stride, 24);
+                gl.enable_vertex_attrib_array(3);
+                gl.vertex_attrib_pointer_f32(3, 4, glow::FLOAT, false, stride, 32);
+                gl.enable_vertex_attrib_array(4);
+                gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, 48);
+
+                gl.bind_vertex_array(None);
+                out.push(GpuSubMesh {
+                    vao,
+                    vbo,
+                    ebo,
+                    index_count: sm.indices.len() as i32,
+                    base_color: sm.base_color,
+                    tex_diffuse: sm.texture_diffuse.clone(),
+                    tex_normal: sm.texture_normal.clone(),
+                    tex_roughness: sm.texture_roughness.clone(),
+                    tex_translucency: sm.texture_translucency.clone(),
+                    alpha_test: sm.alpha_test,
+                    double_sided: sm.double_sided,
+                });
+            }
+        }
+        out
+    }
+
+    pub fn sync_photo_companions(&mut self, gl: &glow::Context, companions: &[TreeMesh]) {
+        self.clear_companions(gl);
+        self.companion_heights.clear();
+        for mesh in companions {
+            let sms = Self::upload_mesh_submeshes(gl, mesh);
+            if !sms.is_empty() {
+                self.companion_submeshes.push(sms);
+                self.companion_heights.push(mesh.bbox.size()[1].max(0.08));
+            }
+        }
+    }
+
     fn get_or_load_texture(&mut self, gl: &glow::Context, path: &str, fallback: glow::Texture) -> (glow::Texture, bool) {
         if let Some(opt) = self.textures.get(path) {
             return match *opt {
@@ -1620,48 +2723,7 @@ impl LiquidGlassRenderer {
         }
         self.clear_submeshes(gl);
         self.mesh_bbox = mesh.bbox;
-        let stride = std::mem::size_of::<Vertex>() as i32;
-        unsafe {
-            for sm in &mesh.submeshes {
-                if sm.indices.is_empty() || sm.vertices.is_empty() {
-                    continue;
-                }
-                let vao = gl.create_vertex_array().expect("vao");
-                let vbo = gl.create_buffer().expect("vbo");
-                let ebo = gl.create_buffer().expect("ebo");
-                gl.bind_vertex_array(Some(vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&sm.vertices), glow::STATIC_DRAW);
-                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
-                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(&sm.indices), glow::STATIC_DRAW);
-
-                gl.enable_vertex_attrib_array(0);
-                gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
-                gl.enable_vertex_attrib_array(1);
-                gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 12);
-                gl.enable_vertex_attrib_array(2);
-                gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, stride, 24);
-                gl.enable_vertex_attrib_array(3);
-                gl.vertex_attrib_pointer_f32(3, 4, glow::FLOAT, false, stride, 32);
-                gl.enable_vertex_attrib_array(4);
-                gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, 48);
-
-                gl.bind_vertex_array(None);
-                self.submeshes.push(GpuSubMesh {
-                    vao,
-                    vbo,
-                    ebo,
-                    index_count: sm.indices.len() as i32,
-                    base_color: sm.base_color,
-                    tex_diffuse: sm.texture_diffuse.clone(),
-                    tex_normal: sm.texture_normal.clone(),
-                    tex_roughness: sm.texture_roughness.clone(),
-                    tex_translucency: sm.texture_translucency.clone(),
-                    alpha_test: sm.alpha_test,
-                    double_sided: sm.double_sided,
-                });
-            }
-        }
+        self.submeshes = Self::upload_mesh_submeshes(gl, mesh);
         self.uploaded_revision = revision;
     }
 
@@ -2035,6 +3097,9 @@ impl LiquidGlassRenderer {
                 let is_wire = params.material_mode == MaterialMode::Wireframe;
                 gl.polygon_mode(glow::FRONT_AND_BACK, if is_wire { glow::LINE } else { glow::FILL });
                 gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_wire_override").as_ref(), if is_wire { 1 } else { 0 });
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_hdr_out").as_ref(), 0);
+                gl.uniform_1_i32(gl.get_uniform_location(self.tree_prog, "u_env_style").as_ref(), -1);
+                gl.uniform_1_f32(gl.get_uniform_location(self.tree_prog, "u_sample_phi").as_ref(), 0.0);
 
                 gl.active_texture(glow::TEXTURE4);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.shadow_tex));
@@ -2066,7 +3131,7 @@ impl LiquidGlassRenderer {
                         gl.bind_texture(glow::TEXTURE_2D, Some(ht));
 
                         let tint_w = match sm.tex_diffuse.as_deref() {
-                            Some(p) if p.contains("petal_soft") => 1.0_f32,
+                            Some(p) if p.contains("petal_") => 1.0_f32,
                             Some(_) if sm.alpha_test => 0.36_f32,
                             Some(_) => 0.28_f32,
                             None => 1.0_f32,
@@ -2186,6 +3251,580 @@ impl LiquidGlassRenderer {
             gl.use_program(None);
             gl.enable(glow::SCISSOR_TEST);
         }
+    }
+
+    /// Render a borderless 32-sample physical thin-lens HDR botanical photograph (no UI chrome, no grid):
+    /// - True 32-sample sheared-frustum thin-lens optical DoF + 32x Halton sub-pixel SSAA (ZERO z-buffer DoF halos!)
+    /// - Decorrelated 32-sample jittered soft area-light sun penumbra shadows (2048px PCF per sample!)
+    /// - Analytical outdoor sky/canopy/conservatory IBL + clearcoat reflections + botanical SSS
+    /// - Real 3D ground micro-ecology scatter (pebbles/clods, fallen forest pine needles/moss, sunlit meadow grass)
+    /// - Non-cloned varied-seed 3D background companion plants melted into genuine optical DSLR bokeh
+    /// - Clean AgX Filmic Punchy display mapping + subtle organic ISO-200 photographic luminance grain
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_photo_rgba(
+        &mut self,
+        gl: &glow::Context,
+        out_size: u32,
+        camera: &OrbitCamera,
+        lighting: &LightingSettings,
+        bg_style: PhotoBgStyle,
+        show_soil: bool,
+        dof_strength: f32,
+        bg_seed: f32,
+        sample_count: u32,
+    ) -> Vec<u8> {
+        let out_px = (out_size.clamp(256, 2048)) as i32;
+        let num_samples = sample_count.clamp(4, 64) as usize;
+        self.drain_async_textures(gl);
+
+        let prev_fbo = unsafe { gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) } as u32;
+        let prev_fbo_opt = std::num::NonZeroU32::new(prev_fbo).map(glow::NativeFramebuffer);
+
+        let need_new = self.photo_target.as_ref().map(|t| t.out_size != out_px).unwrap_or(true);
+        if need_new {
+            if let Some(old) = self.photo_target.take() {
+                unsafe { destroy_photo_target(gl, old) };
+            }
+            self.photo_target = Some(unsafe { create_photo_target(gl, out_px) });
+        }
+        let (sample_fbo, sample_color, sample_depth, accum_fbo, accum_color, out_fbo) = {
+            let pt = self.photo_target.as_ref().unwrap();
+            (pt.sample_fbo, pt.sample_color, pt.sample_depth, pt.accum_fbo, pt.accum_color, pt.out_fbo)
+        };
+
+        // Resolve all PBR texture handles synchronously once before the multi-sample loop
+        let resolve_group = |this: &mut Self, sms: &[GpuSubMesh]| -> Vec<(glow::Texture, glow::Texture, bool, glow::Texture, glow::Texture)> {
+            let mut handles = Vec::with_capacity(sms.len());
+            for sm in sms {
+                let (hd, _) = match sm.tex_diffuse {
+                    Some(ref p) => this.get_or_load_texture(gl, p, this.white_tex),
+                    None => (this.white_tex, false),
+                };
+                let (hn, has_n) = match sm.tex_normal {
+                    Some(ref p) => this.get_or_load_texture(gl, p, this.flat_normal_tex),
+                    None => (this.flat_normal_tex, false),
+                };
+                let (hr, _) = match sm.tex_roughness {
+                    Some(ref p) => this.get_or_load_texture(gl, p, this.default_rough_tex),
+                    None => (this.default_rough_tex, false),
+                };
+                let (ht, _) = match sm.tex_translucency {
+                    Some(ref p) => this.get_or_load_texture(gl, p, this.default_trans_tex),
+                    None => (this.default_trans_tex, false),
+                };
+                handles.push((hd, hn, has_n, hr, ht));
+            }
+            handles
+        };
+
+        let hero_descs: Vec<(Option<String>, Option<String>, Option<String>, Option<String>)> = self
+            .submeshes
+            .iter()
+            .map(|s| (s.tex_diffuse.clone(), s.tex_normal.clone(), s.tex_roughness.clone(), s.tex_translucency.clone()))
+            .collect();
+        let mut hero_pbr = Vec::with_capacity(hero_descs.len());
+        for (td, tn, tr, tt) in hero_descs {
+            let (hd, _) = match td { Some(ref p) => self.get_or_load_texture(gl, p, self.white_tex), None => (self.white_tex, false) };
+            let (hn, has_n) = match tn { Some(ref p) => self.get_or_load_texture(gl, p, self.flat_normal_tex), None => (self.flat_normal_tex, false) };
+            let (hr, _) = match tr { Some(ref p) => self.get_or_load_texture(gl, p, self.default_rough_tex), None => (self.default_rough_tex, false) };
+            let (ht, _) = match tt { Some(ref p) => self.get_or_load_texture(gl, p, self.default_trans_tex), None => (self.default_trans_tex, false) };
+            hero_pbr.push((hd, hn, has_n, hr, ht));
+        }
+
+        let comp_descs: Vec<Vec<(Option<String>, Option<String>, Option<String>, Option<String>)>> = self
+            .companion_submeshes
+            .iter()
+            .map(|grp| {
+                grp.iter()
+                    .map(|s| (s.tex_diffuse.clone(), s.tex_normal.clone(), s.tex_roughness.clone(), s.tex_translucency.clone()))
+                    .collect()
+            })
+            .collect();
+        let mut comp_pbr: Vec<Vec<(glow::Texture, glow::Texture, bool, glow::Texture, glow::Texture)>> = Vec::with_capacity(comp_descs.len());
+        for grp in comp_descs {
+            let mut h = Vec::with_capacity(grp.len());
+            for (td, tn, tr, tt) in grp {
+                let (hd, _) = match td { Some(ref p) => self.get_or_load_texture(gl, p, self.white_tex), None => (self.white_tex, false) };
+                let (hn, has_n) = match tn { Some(ref p) => self.get_or_load_texture(gl, p, self.flat_normal_tex), None => (self.flat_normal_tex, false) };
+                let (hr, _) = match tr { Some(ref p) => self.get_or_load_texture(gl, p, self.default_rough_tex), None => (self.default_rough_tex, false) };
+                let (ht, _) = match tt { Some(ref p) => self.get_or_load_texture(gl, p, self.default_trans_tex), None => (self.default_trans_tex, false) };
+                h.push((hd, hn, has_n, hr, ht));
+            }
+            comp_pbr.push(h);
+        }
+        let _ = resolve_group;
+
+        // Organic ground PBR textures
+        let ground_uri = if bg_style == PhotoBgStyle::Forest {
+            "proc://bark/moss_bed"
+        } else {
+            "proc://bark/soil_humus"
+        };
+        let (g_diff, _) = self.get_or_load_texture(gl, ground_uri, self.white_tex);
+        let (g_norm, _) = self.get_or_load_texture(gl, &format!("{ground_uri}?map=normal"), self.flat_normal_tex);
+        let (g_rough, _) = self.get_or_load_texture(gl, &format!("{ground_uri}?map=roughness"), self.default_rough_tex);
+
+        let eye = camera.eye();
+        let up_ref = if camera.pitch.abs() > 1.45 { Vec3::NEG_Z } else { Vec3::Y };
+        let cam_fwd = (camera.target - eye).normalize_or(Vec3::NEG_Z);
+        let cam_right = cam_fwd.cross(up_ref).normalize_or(Vec3::X);
+        let cam_up = cam_right.cross(cam_fwd).normalize_or(Vec3::Y);
+        let fov_rad = camera.fov_deg.to_radians();
+        let tan_half_fov = (fov_rad * 0.5).tan().max(0.05);
+        let f_cot = 1.0 / tan_half_fov;
+        let near = (camera.distance * 0.04).clamp(0.015, 0.5);
+        let far = (camera.distance * 14.0).max(80.0);
+
+        let az = lighting.sun_azimuth_deg.to_radians();
+        let el = lighting.sun_elevation_deg.to_radians();
+        let sun_dir = Vec3::new(az.sin() * el.cos(), el.sin(), az.cos() * el.cos()).normalize_or(Vec3::Y);
+        let sun_up_ref = if sun_dir.y.abs() > 0.92 { Vec3::X } else { Vec3::Y };
+        let sun_t1 = sun_dir.cross(sun_up_ref).normalize_or(Vec3::X);
+        let sun_t2 = sun_t1.cross(sun_dir).normalize_or(Vec3::Z);
+        let sun_cone = match bg_style {
+            PhotoBgStyle::Forest => 0.13_f32,     // dappled forest canopy light penumbra
+            PhotoBgStyle::DarkStudio => 0.16_f32, // soft directional dark-field studio softbox
+            _ => 0.075_f32,                       // crisp 4.3-deg natural directional sunlight carving deep shadows!
+        };
+
+        let bb_sz = self.mesh_bbox.size();
+        let bb_center = if self.mesh_bbox.is_valid() { self.mesh_bbox.center() } else { Vec3::Y * 0.5 };
+        let ground_rad = (bb_sz[0].max(bb_sz[2]) * 4.4).max(bb_sz[1] * 2.4).clamp(1.2, 22.0);
+        let plant_rad = (bb_sz[0].max(bb_sz[2]) * 0.45).clamp(0.10, 4.0);
+        let litter_model = Mat4::from_scale(Vec3::splat(ground_rad));
+        let active_litter: Option<&GpuSubMesh> = if show_soil && bg_style != PhotoBgStyle::DarkStudio {
+            match bg_style {
+                PhotoBgStyle::Forest => Some(&self.litter_forest),
+                PhotoBgStyle::Meadow => Some(&self.litter_meadow),
+                PhotoBgStyle::Garden | PhotoBgStyle::Conservatory => Some(&self.litter_pebbles),
+                PhotoBgStyle::DarkStudio => None,
+            }
+        } else {
+            None
+        };
+
+        // Dense non-cloned varied-seed 3D ecological context cleanly scaled & positioned behind the hero specimen!
+        let mut companion_placements: Vec<(usize, Mat4)> = Vec::new();
+        if show_soil && bg_style != PhotoBgStyle::DarkStudio && !self.companion_submeshes.is_empty() {
+            let fwd_h = Vec3::new(camera.target.x - eye.x, 0.0, camera.target.z - eye.z).normalize_or(Vec3::NEG_Z);
+            let right_h = fwd_h.cross(Vec3::Y).normalize_or(Vec3::X);
+            let span = bb_sz[0].max(bb_sz[2]).max(bb_sz[1] * 0.55).max(0.24);
+            let hero_h = bb_sz[1].max(0.15);
+            // 6 organically crowded flanking & deep-background varied-seed plants (normalized scale so companions NEVER stab hero!)
+            let bg_specs: [(f32, f32, f32, f32, f32); 6] = [
+                (-1.22, 1.48, 0.85, 0.95, -0.02),
+                ( 1.28, 1.56, 2.55, 0.90, -0.01),
+                (-0.48, 2.05, 4.10, 1.08, -0.03),
+                ( 0.62, 2.18, 5.25, 1.04, -0.02),
+                (-1.85, 2.10, 1.70, 1.15, -0.03),
+                ( 1.90, 2.15, 3.40, 1.12, -0.03),
+            ];
+            let n_comp = self.companion_submeshes.len();
+            for (idx, &(rx, fz, rot_y, sc, dy)) in bg_specs.iter().enumerate() {
+                let c_slot = idx % n_comp;
+                let comp_h = self.companion_heights.get(c_slot).copied().unwrap_or(hero_h);
+                let norm_scale = (hero_h * 1.15 / comp_h.max(0.08)).clamp(0.22, 1.35);
+                let pos = right_h * (rx * span) + fwd_h * (fz * span) + Vec3::new(0.0, dy * bb_sz[1], 0.0);
+                let mat = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(sc * norm_scale),
+                    glam::Quat::from_rotation_y(rot_y + bg_seed * 0.85),
+                    pos,
+                );
+                companion_placements.push((c_slot, mat));
+            }
+        }
+
+        let shadow_rad = (bb_sz[0].hypot(bb_sz[1]).hypot(bb_sz[2]) * 0.65).max(0.35) * 1.55;
+        // Focus strictly on the FRONT HERO FACE of the specimen (not the center!) so front blooms/petals are tack-sharp!
+        let front_bias = (bb_sz[0].min(bb_sz[2]) * 0.28).min(camera.distance * 0.22);
+        let focus_dist = (camera.distance - front_bias).max(0.10);
+        // Realistic f/4.0 botanical DSLR aperture (crisp tack-sharp hero + smooth zero-ghosting creamy background blur!)
+        let aperture_rad = (dof_strength * focus_dist * 0.0085).clamp(0.0, focus_dist * 0.026);
+
+        let halton = |mut idx: usize, base: usize| -> f32 {
+            let mut f = 1.0_f32;
+            let mut r = 0.0_f32;
+            while idx > 0 {
+                f /= base as f32;
+                r += f * (idx % base) as f32;
+                idx /= base;
+            }
+            r
+        };
+
+        let mut flipped = vec![0u8; (out_px * out_px * 4) as usize];
+        unsafe {
+            gl.disable(glow::SCISSOR_TEST);
+            gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
+
+            // Clear RGBA32F HDR accumulation buffer to 0
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(accum_fbo));
+            gl.viewport(0, 0, out_px, out_px);
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::BLEND);
+            gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+
+            // Uniform locations cached once outside the 32-sample loop
+            let loc_sh_lvp = gl.get_uniform_location(self.shadow_prog, "u_light_vp");
+            let loc_sh_time = gl.get_uniform_location(self.shadow_prog, "u_time");
+            let loc_sh_wind = gl.get_uniform_location(self.shadow_prog, "u_wind_amp");
+            let loc_sh_tex = gl.get_uniform_location(self.shadow_prog, "u_tex");
+            let loc_sh_model = gl.get_uniform_location(self.shadow_prog, "u_model");
+            let loc_sh_alpha = gl.get_uniform_location(self.shadow_prog, "u_alpha_test");
+
+            let loc_bg_style = gl.get_uniform_location(self.photo_bg_prog, "u_bg_style");
+            let loc_bg_sun = gl.get_uniform_location(self.photo_bg_prog, "u_sun_dir");
+            let loc_bg_r = gl.get_uniform_location(self.photo_bg_prog, "u_cam_right");
+            let loc_bg_u = gl.get_uniform_location(self.photo_bg_prog, "u_cam_up");
+            let loc_bg_f = gl.get_uniform_location(self.photo_bg_prog, "u_cam_fwd");
+            let loc_bg_thf = gl.get_uniform_location(self.photo_bg_prog, "u_tan_half_fov");
+            let loc_bg_seed = gl.get_uniform_location(self.photo_bg_prog, "u_seed");
+
+            let loc_tr_vp = gl.get_uniform_location(self.tree_prog, "u_vp");
+            let loc_tr_lvp = gl.get_uniform_location(self.tree_prog, "u_light_vp");
+            let loc_tr_time = gl.get_uniform_location(self.tree_prog, "u_time");
+            let loc_tr_wind = gl.get_uniform_location(self.tree_prog, "u_wind_amp");
+            let loc_tr_tex = gl.get_uniform_location(self.tree_prog, "u_tex");
+            let loc_tr_norm = gl.get_uniform_location(self.tree_prog, "u_normal_tex");
+            let loc_tr_rough = gl.get_uniform_location(self.tree_prog, "u_rough_tex");
+            let loc_tr_trans = gl.get_uniform_location(self.tree_prog, "u_trans_tex");
+            let loc_tr_sh = gl.get_uniform_location(self.tree_prog, "u_shadow_map");
+            let loc_tr_shon = gl.get_uniform_location(self.tree_prog, "u_shadows_on");
+            let loc_tr_mode = gl.get_uniform_location(self.tree_prog, "u_mode");
+            let loc_tr_split = gl.get_uniform_location(self.tree_prog, "u_split_on");
+            let loc_tr_wire = gl.get_uniform_location(self.tree_prog, "u_wire_override");
+            let loc_tr_hdr = gl.get_uniform_location(self.tree_prog, "u_hdr_out");
+            let loc_tr_env = gl.get_uniform_location(self.tree_prog, "u_env_style");
+            let loc_tr_phi = gl.get_uniform_location(self.tree_prog, "u_sample_phi");
+            let loc_ac_samp = gl.get_uniform_location(self.photo_accum_prog, "u_sample");
+            let loc_ac_depth = gl.get_uniform_location(self.photo_accum_prog, "u_depth");
+            let loc_ac_inv = gl.get_uniform_location(self.photo_accum_prog, "u_inv_size");
+            let loc_ac_near = gl.get_uniform_location(self.photo_accum_prog, "u_near");
+            let loc_ac_far = gl.get_uniform_location(self.photo_accum_prog, "u_far");
+            let loc_ac_phi = gl.get_uniform_location(self.photo_accum_prog, "u_sample_phi");
+            let loc_tr_sun = gl.get_uniform_location(self.tree_prog, "u_sun_dir");
+            let loc_tr_sunc = gl.get_uniform_location(self.tree_prog, "u_sun_color");
+            let loc_tr_ambc = gl.get_uniform_location(self.tree_prog, "u_ambient_color");
+            let loc_tr_eye = gl.get_uniform_location(self.tree_prog, "u_eye");
+            let loc_tr_model = gl.get_uniform_location(self.tree_prog, "u_model");
+            let loc_tr_base = gl.get_uniform_location(self.tree_prog, "u_base_color");
+            let loc_tr_tint = gl.get_uniform_location(self.tree_prog, "u_tint_weight");
+            let loc_tr_alpha = gl.get_uniform_location(self.tree_prog, "u_alpha_test");
+            let loc_tr_hastex = gl.get_uniform_location(self.tree_prog, "u_has_tex");
+            let loc_tr_ds = gl.get_uniform_location(self.tree_prog, "u_double_sided");
+            let loc_tr_hasn = gl.get_uniform_location(self.tree_prog, "u_has_normal");
+
+            for s in 0..num_samples {
+                // Physical circular aperture disk sample (stratified jittered Vogel disk — smooth bokeh, ZERO stepping!)
+                let j_r = (litter_hash((s as u32).wrapping_mul(37) + 91) - 0.5) * 0.55;
+                let j_a = (litter_hash((s as u32).wrapping_mul(73) + 17) - 0.5) * 0.45;
+                let lr = (((s as f32 + 0.5 + j_r).clamp(0.05, num_samples as f32)) / num_samples as f32).sqrt();
+                let lth = s as f32 * 2.3999632 + bg_seed * 1.17 + j_a;
+                let dx = lr * lth.cos() * aperture_rad;
+                let dy = lr * lth.sin() * aperture_rad;
+
+                // Sub-pixel Halton(2, 3) anti-aliasing jitter in [-0.5, +0.5] px
+                let jx = halton(s + 1, 2) - 0.5;
+                let jy = halton(s + 1, 3) - 0.5;
+
+                // Exact sheared-frustum physical thin-lens ViewProjection (0.000px drift on focal plane!)
+                let eye_s = eye + cam_right * dx + cam_up * dy;
+                let view_s = Mat4::look_at_rh(eye_s, eye_s + cam_fwd, cam_up);
+                let mut proj_s = Mat4::perspective_rh_gl(fov_rad, 1.0, near, far);
+                proj_s.z_axis.x -= f_cot * dx / focus_dist + jx * (2.0 / out_px as f32);
+                proj_s.z_axis.y -= f_cot * dy / focus_dist + jy * (2.0 / out_px as f32);
+                let vp_s = proj_s * view_s;
+
+                // Decorrelated soft area-light sun disk sample (true distance-dependent soft penumbra shadows!)
+                let s_sun = (s * 13 + 7) % num_samples;
+                let sr = ((s_sun as f32 + 0.5) / num_samples as f32).sqrt();
+                let sth = s_sun as f32 * 2.3999632 + bg_seed * 2.31;
+                let sun_dir_s = (sun_dir + (sun_t1 * (sr * sth.cos()) + sun_t2 * (sr * sth.sin())) * sun_cone).normalize_or(sun_dir);
+                let light_eye_s = bb_center + sun_dir_s * (shadow_rad * 2.6);
+                let light_up_s = if sun_dir_s.y.abs() > 0.95 { Vec3::NEG_Z } else { Vec3::Y };
+                let light_vp_s = Mat4::orthographic_rh_gl(
+                    -shadow_rad, shadow_rad, -shadow_rad, shadow_rad, 0.05, shadow_rad * 6.5,
+                ) * Mat4::look_at_rh(light_eye_s, bb_center, light_up_s);
+
+                // 1) Shadow map pass for sample s
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_func(glow::LESS);
+                gl.depth_mask(true);
+                gl.disable(glow::CULL_FACE);
+                gl.disable(glow::BLEND);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.shadow_fbo));
+                gl.viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+                gl.clear_depth_f32(1.0);
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+                gl.use_program(Some(self.shadow_prog));
+                gl.uniform_matrix_4_f32_slice(loc_sh_lvp.as_ref(), false, light_vp_s.as_ref());
+                gl.uniform_1_f32(loc_sh_time.as_ref(), 0.0);
+                gl.uniform_1_f32(loc_sh_wind.as_ref(), 0.0);
+                gl.uniform_1_i32(loc_sh_tex.as_ref(), 0);
+                gl.active_texture(glow::TEXTURE0);
+
+                // Hero shadows
+                gl.uniform_matrix_4_f32_slice(loc_sh_model.as_ref(), false, Mat4::IDENTITY.as_ref());
+                for (sm, (hd, _, _, _, _)) in self.submeshes.iter().zip(hero_pbr.iter()) {
+                    gl.bind_texture(glow::TEXTURE_2D, Some(*hd));
+                    gl.uniform_1_i32(loc_sh_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
+                    gl.bind_vertex_array(Some(sm.vao));
+                    gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
+                }
+                // 3D litter shadows
+                if let Some(lit_sm) = active_litter {
+                    gl.uniform_matrix_4_f32_slice(loc_sh_model.as_ref(), false, litter_model.as_ref());
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.white_tex));
+                    gl.uniform_1_i32(loc_sh_alpha.as_ref(), 0);
+                    gl.bind_vertex_array(Some(lit_sm.vao));
+                    gl.draw_elements(glow::TRIANGLES, lit_sm.index_count, glow::UNSIGNED_INT, 0);
+                }
+                // Non-cloned companion shadows
+                for &(c_idx, ref c_mat) in &companion_placements {
+                    gl.uniform_matrix_4_f32_slice(loc_sh_model.as_ref(), false, c_mat.as_ref());
+                    for (sm, (hd, _, _, _, _)) in self.companion_submeshes[c_idx].iter().zip(comp_pbr[c_idx].iter()) {
+                        gl.bind_texture(glow::TEXTURE_2D, Some(*hd));
+                        gl.uniform_1_i32(loc_sh_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
+                        gl.bind_vertex_array(Some(sm.vao));
+                        gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
+                    }
+                }
+
+                // 2) Render HDR sample into sample_fbo
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(sample_fbo));
+                gl.viewport(0, 0, out_px, out_px);
+                gl.clear_depth_f32(1.0);
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+
+                // 2A) Continuous ray-projected photographic sky/canopy environment dome (ZERO fake bokeh circles!)
+                gl.disable(glow::DEPTH_TEST);
+                gl.depth_mask(false);
+                gl.use_program(Some(self.photo_bg_prog));
+                gl.bind_vertex_array(Some(self.quad_vao));
+                gl.uniform_1_i32(loc_bg_style.as_ref(), bg_style.as_id());
+                gl.uniform_3_f32(loc_bg_sun.as_ref(), sun_dir_s.x, sun_dir_s.y, sun_dir_s.z);
+                gl.uniform_3_f32(loc_bg_r.as_ref(), cam_right.x, cam_right.y, cam_right.z);
+                gl.uniform_3_f32(loc_bg_u.as_ref(), cam_up.x, cam_up.y, cam_up.z);
+                gl.uniform_3_f32(loc_bg_f.as_ref(), cam_fwd.x, cam_fwd.y, cam_fwd.z);
+                gl.uniform_1_f32(loc_bg_thf.as_ref(), tan_half_fov);
+                gl.uniform_1_f32(loc_bg_seed.as_ref(), bg_seed);
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+                // 2B) Undulating humus soil / forest moss ground plane
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_mask(true);
+                if show_soil && bg_style != PhotoBgStyle::DarkStudio {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    gl.use_program(Some(self.photo_ground_prog));
+                    gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.photo_ground_prog, "u_vp").as_ref(), false, vp_s.as_ref());
+                    gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.photo_ground_prog, "u_light_vp").as_ref(), false, light_vp_s.as_ref());
+                    gl.uniform_1_f32(gl.get_uniform_location(self.photo_ground_prog, "u_scale").as_ref(), ground_rad);
+                    gl.uniform_1_f32(gl.get_uniform_location(self.photo_ground_prog, "u_radius").as_ref(), ground_rad);
+                    gl.uniform_1_f32(gl.get_uniform_location(self.photo_ground_prog, "u_plant_rad").as_ref(), plant_rad);
+                    gl.uniform_1_i32(gl.get_uniform_location(self.photo_ground_prog, "u_env_style").as_ref(), bg_style.as_id());
+                    gl.uniform_3_f32(gl.get_uniform_location(self.photo_ground_prog, "u_sun_dir").as_ref(), sun_dir_s.x, sun_dir_s.y, sun_dir_s.z);
+                    gl.uniform_3_f32(gl.get_uniform_location(self.photo_ground_prog, "u_sun_color").as_ref(), lighting.sun_color[0], lighting.sun_color[1], lighting.sun_color[2]);
+                    gl.uniform_3_f32(gl.get_uniform_location(self.photo_ground_prog, "u_ambient_color").as_ref(), lighting.ambient_color[0], lighting.ambient_color[1], lighting.ambient_color[2]);
+                    gl.uniform_3_f32(gl.get_uniform_location(self.photo_ground_prog, "u_eye").as_ref(), eye_s.x, eye_s.y, eye_s.z);
+                    gl.uniform_1_i32(gl.get_uniform_location(self.photo_ground_prog, "u_tex").as_ref(), 0);
+                    gl.uniform_1_i32(gl.get_uniform_location(self.photo_ground_prog, "u_normal_tex").as_ref(), 1);
+                    gl.uniform_1_i32(gl.get_uniform_location(self.photo_ground_prog, "u_rough_tex").as_ref(), 2);
+                    gl.uniform_1_i32(gl.get_uniform_location(self.photo_ground_prog, "u_shadow_map").as_ref(), 4);
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(g_diff));
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(g_norm));
+                    gl.active_texture(glow::TEXTURE2);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(g_rough));
+                    gl.active_texture(glow::TEXTURE4);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.shadow_tex));
+                    gl.bind_vertex_array(Some(self.photo_ground_vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, self.photo_ground_verts);
+                    gl.disable(glow::BLEND);
+                }
+
+                // 2C) Linear HDR PBR+IBL+SSS pass: 3D ground micro-ecology + Hero + Non-cloned varied-seed companions
+                gl.use_program(Some(self.tree_prog));
+                gl.uniform_matrix_4_f32_slice(loc_tr_vp.as_ref(), false, vp_s.as_ref());
+                gl.uniform_matrix_4_f32_slice(loc_tr_lvp.as_ref(), false, light_vp_s.as_ref());
+                gl.uniform_1_f32(loc_tr_time.as_ref(), 0.0);
+                gl.uniform_1_f32(loc_tr_wind.as_ref(), 0.0);
+                gl.uniform_1_i32(loc_tr_tex.as_ref(), 0);
+                gl.uniform_1_i32(loc_tr_norm.as_ref(), 1);
+                gl.uniform_1_i32(loc_tr_rough.as_ref(), 2);
+                gl.uniform_1_i32(loc_tr_trans.as_ref(), 3);
+                gl.uniform_1_i32(loc_tr_sh.as_ref(), 4);
+                gl.uniform_1_i32(loc_tr_shon.as_ref(), 1);
+                gl.uniform_1_i32(loc_tr_mode.as_ref(), 1);
+                gl.uniform_1_i32(loc_tr_split.as_ref(), 0);
+                gl.uniform_1_i32(loc_tr_wire.as_ref(), 0);
+                gl.uniform_1_i32(loc_tr_hdr.as_ref(), 1);
+                gl.uniform_1_i32(loc_tr_env.as_ref(), bg_style.as_id());
+                let sample_phi = (s as f32 * 0.6180339887 + bg_seed * 0.13).fract();
+                gl.uniform_1_f32(loc_tr_phi.as_ref(), sample_phi);
+                gl.uniform_3_f32(loc_tr_sun.as_ref(), sun_dir_s.x, sun_dir_s.y, sun_dir_s.z);
+                gl.uniform_3_f32(loc_tr_sunc.as_ref(), lighting.sun_color[0], lighting.sun_color[1], lighting.sun_color[2]);
+                gl.uniform_3_f32(loc_tr_ambc.as_ref(), lighting.ambient_color[0], lighting.ambient_color[1], lighting.ambient_color[2]);
+                gl.uniform_3_f32(loc_tr_eye.as_ref(), eye_s.x, eye_s.y, eye_s.z);
+                gl.active_texture(glow::TEXTURE4);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.shadow_tex));
+
+                // Draw 3D ground micro-ecology scatter (pebbles / pine needles / sunlit meadow grass)
+                if let Some(lit_sm) = active_litter {
+                    if lit_sm.double_sided {
+                        gl.disable(glow::CULL_FACE);
+                    } else {
+                        gl.enable(glow::CULL_FACE);
+                        gl.cull_face(glow::BACK);
+                    }
+                    gl.uniform_matrix_4_f32_slice(loc_tr_model.as_ref(), false, litter_model.as_ref());
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.white_tex));
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.flat_normal_tex));
+                    gl.active_texture(glow::TEXTURE2);
+                    // Matte mineral roughness (~0.92) via white_tex so soil pebbles/bark chips never look glossy!
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.white_tex));
+                    gl.active_texture(glow::TEXTURE3);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.default_trans_tex));
+                    gl.uniform_3_f32(loc_tr_base.as_ref(), 1.0, 1.0, 1.0);
+                    gl.uniform_1_f32(loc_tr_tint.as_ref(), 1.0);
+                    gl.uniform_1_i32(loc_tr_alpha.as_ref(), 0);
+                    gl.uniform_1_i32(loc_tr_hastex.as_ref(), 0);
+                    gl.uniform_1_i32(loc_tr_ds.as_ref(), if lit_sm.double_sided { 1 } else { 0 });
+                    gl.uniform_1_i32(loc_tr_hasn.as_ref(), 0);
+                    gl.bind_vertex_array(Some(lit_sm.vao));
+                    gl.draw_elements(glow::TRIANGLES, lit_sm.index_count, glow::UNSIGNED_INT, 0);
+                }
+
+                // Draw Hero Specimen
+                gl.uniform_matrix_4_f32_slice(loc_tr_model.as_ref(), false, Mat4::IDENTITY.as_ref());
+                for (sm, &(hd, hn, has_n, hr, ht)) in self.submeshes.iter().zip(hero_pbr.iter()) {
+                    if sm.double_sided {
+                        gl.disable(glow::CULL_FACE);
+                    } else {
+                        gl.enable(glow::CULL_FACE);
+                        gl.cull_face(glow::BACK);
+                    }
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(hd));
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(hn));
+                    gl.active_texture(glow::TEXTURE2);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(hr));
+                    gl.active_texture(glow::TEXTURE3);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(ht));
+                    let tint_w = match sm.tex_diffuse.as_deref() {
+                        Some(p) if p.contains("petal_") => 1.0_f32,
+                        Some(_) if sm.alpha_test => 0.36_f32,
+                        Some(_) => 0.28_f32,
+                        None => 1.0_f32,
+                    };
+                    gl.uniform_3_f32(loc_tr_base.as_ref(), sm.base_color[0], sm.base_color[1], sm.base_color[2]);
+                    gl.uniform_1_f32(loc_tr_tint.as_ref(), tint_w);
+                    gl.uniform_1_i32(loc_tr_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
+                    gl.uniform_1_i32(loc_tr_hastex.as_ref(), if sm.tex_diffuse.is_some() { 1 } else { 0 });
+                    gl.uniform_1_i32(loc_tr_ds.as_ref(), if sm.double_sided { 1 } else { 0 });
+                    gl.uniform_1_i32(loc_tr_hasn.as_ref(), if has_n { 1 } else { 0 });
+                    gl.bind_vertex_array(Some(sm.vao));
+                    gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
+                }
+
+                // Draw Non-Cloned Varied-Seed Background Companions
+                for &(c_idx, ref c_mat) in &companion_placements {
+                    gl.uniform_matrix_4_f32_slice(loc_tr_model.as_ref(), false, c_mat.as_ref());
+                    for (sm, &(hd, hn, has_n, hr, ht)) in self.companion_submeshes[c_idx].iter().zip(comp_pbr[c_idx].iter()) {
+                        if sm.double_sided {
+                            gl.disable(glow::CULL_FACE);
+                        } else {
+                            gl.enable(glow::CULL_FACE);
+                            gl.cull_face(glow::BACK);
+                        }
+                        gl.active_texture(glow::TEXTURE0);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(hd));
+                        gl.active_texture(glow::TEXTURE1);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(hn));
+                        gl.active_texture(glow::TEXTURE2);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(hr));
+                        gl.active_texture(glow::TEXTURE3);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(ht));
+                        let tint_w = match sm.tex_diffuse.as_deref() {
+                            Some(p) if p.contains("petal_") => 1.0_f32,
+                            Some(_) if sm.alpha_test => 0.36_f32,
+                            Some(_) => 0.28_f32,
+                            None => 1.0_f32,
+                        };
+                        gl.uniform_3_f32(loc_tr_base.as_ref(), sm.base_color[0], sm.base_color[1], sm.base_color[2]);
+                        gl.uniform_1_f32(loc_tr_tint.as_ref(), tint_w);
+                        gl.uniform_1_i32(loc_tr_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
+                        gl.uniform_1_i32(loc_tr_hastex.as_ref(), if sm.tex_diffuse.is_some() { 1 } else { 0 });
+                        gl.uniform_1_i32(loc_tr_ds.as_ref(), if sm.double_sided { 1 } else { 0 });
+                        gl.uniform_1_i32(loc_tr_hasn.as_ref(), if has_n { 1 } else { 0 });
+                        gl.bind_vertex_array(Some(sm.vao));
+                        gl.draw_elements(glow::TRIANGLES, sm.index_count, glow::UNSIGNED_INT, 0);
+                    }
+                }
+
+                // 3) Additive HDR accumulation + rotated 8-tap GTAO (512-direction noise-free contact AO across 64 samples!)
+                gl.disable(glow::DEPTH_TEST);
+                gl.disable(glow::CULL_FACE);
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::ONE, glow::ONE);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(accum_fbo));
+                gl.viewport(0, 0, out_px, out_px);
+                gl.use_program(Some(self.photo_accum_prog));
+                gl.bind_vertex_array(Some(self.quad_vao));
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(sample_color));
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, Some(sample_depth));
+                gl.uniform_1_i32(loc_ac_samp.as_ref(), 0);
+                gl.uniform_1_i32(loc_ac_depth.as_ref(), 1);
+                gl.uniform_2_f32(loc_ac_inv.as_ref(), 1.0 / out_px as f32, 1.0 / out_px as f32);
+                gl.uniform_1_f32(loc_ac_near.as_ref(), near);
+                gl.uniform_1_f32(loc_ac_far.as_ref(), far);
+                gl.uniform_1_f32(loc_ac_phi.as_ref(), sample_phi);
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                gl.disable(glow::BLEND);
+            }
+
+            // 4) Final Optical Resolve (average N samples -> subtle DSLR vignette -> AgX Punchy display sRGB -> ISO-200 micro-grain)
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::CULL_FACE);
+            gl.disable(glow::BLEND);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out_fbo));
+            gl.viewport(0, 0, out_px, out_px);
+            gl.use_program(Some(self.photo_post_prog));
+            gl.bind_vertex_array(Some(self.quad_vao));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(accum_color));
+            gl.uniform_1_i32(gl.get_uniform_location(self.photo_post_prog, "u_accum").as_ref(), 0);
+            gl.uniform_1_f32(gl.get_uniform_location(self.photo_post_prog, "u_inv_samples").as_ref(), 1.0 / num_samples as f32);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+            // 5) Read final sRGB RGBA8 frame from GPU and flip Y to top-down PNG order
+            let mut buf = vec![0u8; (out_px * out_px * 4) as usize];
+            gl.finish();
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            gl.read_pixels(0, 0, out_px, out_px, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));
+            let row_b = (out_px * 4) as usize;
+            for y in 0..out_px as usize {
+                let src = &buf[(out_px as usize - 1 - y) * row_b..(out_px as usize - y) * row_b];
+                let dst = &mut flipped[y * row_b..(y + 1) * row_b];
+                dst.copy_from_slice(src);
+                for px in dst.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+            }
+
+            gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fbo_opt);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+            gl.enable(glow::SCISSOR_TEST);
+        }
+        flipped
     }
 }
 

@@ -17,6 +17,14 @@ pub const PROC_BARK_URIS: &[&str] = &[
     "proc://bark/mossy_ancient",
     "proc://bark/vine_green",
     "proc://bark/wood_pergola",
+    "proc://bark/palm_ringed",
+    "proc://bark/eucalyptus_peeling",
+    "proc://bark/olive_gnarled",
+    "proc://bark/redwood_fibrous",
+    "proc://bark/bamboo_culm",
+    "proc://bark/cactus_ribbed",
+    "proc://bark/soil_humus",
+    "proc://bark/moss_bed",
 ];
 
 pub const PROC_LEAF_URIS: &[&str] = &[
@@ -52,6 +60,30 @@ pub const PROC_LEAF_URIS: &[&str] = &[
     "proc://leaf/orchid_strap",
     "proc://leaf/strawberry_trifoliate",
     "proc://leaf/snake_leaf",
+    "proc://leaf/ginkgo_fan",
+    "proc://leaf/citrus_glossy",
+    "proc://leaf/fig_palmate",
+    "proc://leaf/olive_silver",
+    "proc://leaf/eucalyptus_sickle",
+    "proc://leaf/banana_paddle",
+    "proc://leaf/fiddle_fig",
+    "proc://leaf/calathea_striped",
+    "proc://leaf/philodendron_velvet",
+    "proc://leaf/pothos_variegated",
+    "proc://leaf/boston_fern_frond",
+    "proc://leaf/maidenhair_pinnae",
+    "proc://leaf/holly_spiny",
+    "proc://leaf/camellia_glossy",
+    "proc://leaf/grape_palmate",
+    "proc://leaf/mint_crinkled",
+    "proc://leaf/sage_velvet",
+    "proc://leaf/parsley_curly",
+    "proc://leaf/dill_feathery",
+    "proc://leaf/zucchini_marbled",
+    "proc://leaf/artichoke_thistle",
+    "proc://leaf/blood_grass",
+    "proc://leaf/papyrus_umbel",
+    "proc://leaf/blue_spruce_needles",
 ];
 
 pub const PROC_FLOWER_URIS: &[&str] = &[
@@ -62,6 +94,14 @@ pub const PROC_FLOWER_URIS: &[&str] = &[
     "proc://flower/sunflower_head",
     "proc://flower/lavender_spike",
     "proc://flower/petal_soft",
+    "proc://flower/petal_velvet_veined",
+    "proc://flower/petal_orchid_speckled",
+    "proc://flower/petal_iris_bearded",
+    "proc://flower/petal_poppy_blotch",
+    "proc://flower/petal_hibiscus",
+    "proc://flower/lilac_panicle",
+    "proc://flower/delphinium_spire",
+    "proc://flower/bougainvillea_bract",
 ];
 
 #[derive(Clone)]
@@ -147,11 +187,11 @@ pub fn get_or_synthesize_set(base_uri: &str) -> Option<ProceduralPbrSet> {
 
 fn synthesize_set_uncached(key: &str, size: u32) -> Option<ProceduralPbrSet> {
     if let Some(style) = key.strip_prefix("proc://bark/") {
-        Some(synth_bark(style, size))
+        Some(crate::proc_tex_extra::synth_extra_bark(style, size).unwrap_or_else(|| synth_bark(style, size)))
     } else if let Some(style) = key.strip_prefix("proc://leaf/") {
-        Some(synth_leaf_card(style, size))
+        Some(crate::proc_tex_extra::synth_extra_leaf_or_flower(style, size).unwrap_or_else(|| synth_leaf_card(style, size)))
     } else if let Some(style) = key.strip_prefix("proc://flower/") {
-        Some(synth_leaf_card(style, size))
+        Some(crate::proc_tex_extra::synth_extra_leaf_or_flower(style, size).unwrap_or_else(|| synth_leaf_card(style, size)))
     } else {
         None
     }
@@ -162,7 +202,7 @@ fn synthesize_set_uncached(key: &str, size: u32) -> Option<ProceduralPbrSet> {
 // =========================================================================
 
 #[inline]
-fn hash2i(ix: i32, iy: i32, seed: u32) -> f32 {
+pub(crate) fn hash2i(ix: i32, iy: i32, seed: u32) -> f32 {
     let mut n = (ix.wrapping_mul(374761393))
         .wrapping_add(iy.wrapping_mul(668265263))
         .wrapping_add(seed.wrapping_mul(1442695041) as i32) as u32;
@@ -172,7 +212,7 @@ fn hash2i(ix: i32, iy: i32, seed: u32) -> f32 {
 }
 
 #[inline]
-fn hash1(i: u32) -> f32 {
+pub(crate) fn hash1(i: u32) -> f32 {
     let mut n = i.wrapping_mul(747796405).wrapping_add(2891336453);
     n = ((n >> ((n >> 28) + 4)) ^ n).wrapping_mul(277803737);
     n ^= n >> 22;
@@ -180,12 +220,51 @@ fn hash1(i: u32) -> f32 {
 }
 
 #[inline]
-fn smooth(t: f32) -> f32 {
+pub(crate) fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn tile_noise(u: f32, v: f32, px: i32, py: i32, seed: u32) -> f32 {
+/// Smooth polynomial minimum for organic rounded botanical junctions & fenestration fillets.
+#[inline]
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let k = k.max(1e-5);
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
+}
+
+/// Euclidean distance from point `(px, py)` to a quadratic Bezier curve + curve parameter `t` in `[0, 1]`.
+#[inline]
+fn quad_bezier_dist(px: f32, py: f32, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32)) -> (f32, f32) {
+    let mut best_d2 = 1e9f32;
+    let mut best_t = 0.0f32;
+    let steps = 12;
+    let mut ax = p0.0;
+    let mut ay = p0.1;
+    for i in 1..=steps {
+        let t1 = i as f32 / steps as f32;
+        let mt = 1.0 - t1;
+        let bx = mt * mt * p0.0 + 2.0 * mt * t1 * p1.0 + t1 * t1 * p2.0;
+        let by = mt * mt * p0.1 + 2.0 * mt * t1 * p1.1 + t1 * t1 * p2.1;
+        let bax = bx - ax;
+        let bay = by - ay;
+        let denom = (bax * bax + bay * bay).max(1e-6);
+        let h = (((px - ax) * bax + (py - ay) * bay) / denom).clamp(0.0, 1.0);
+        let dx = px - (ax + bax * h);
+        let dy = py - (ay + bay * h);
+        let d2 = dx * dx + dy * dy;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            let t0 = (i - 1) as f32 / steps as f32;
+            best_t = t0 + (t1 - t0) * h;
+        }
+        ax = bx;
+        ay = by;
+    }
+    (best_d2.max(0.0).sqrt(), best_t)
+}
+
+pub(crate) fn tile_noise(u: f32, v: f32, px: i32, py: i32, seed: u32) -> f32 {
     let fx = u.rem_euclid(1.0) * px as f32;
     let fy = v.rem_euclid(1.0) * py as f32;
     let x0 = fx.floor() as i32;
@@ -205,7 +284,7 @@ fn tile_noise(u: f32, v: f32, px: i32, py: i32, seed: u32) -> f32 {
     ab + (cd - ab) * ty
 }
 
-fn tile_fbm(u: f32, v: f32, px: i32, py: i32, octaves: u32, seed: u32) -> f32 {
+pub(crate) fn tile_fbm(u: f32, v: f32, px: i32, py: i32, octaves: u32, seed: u32) -> f32 {
     let mut sum = 0.0f32;
     let mut amp = 0.5f32;
     let mut norm = 0.0f32;
@@ -221,7 +300,7 @@ fn tile_fbm(u: f32, v: f32, px: i32, py: i32, octaves: u32, seed: u32) -> f32 {
     sum / norm.max(1e-4)
 }
 
-fn height_to_normal(height: &[f32], w: u32, h: u32, strength: f32, wrap: bool) -> RgbaImage {
+pub(crate) fn height_to_normal(height: &[f32], w: u32, h: u32, strength: f32, wrap: bool) -> RgbaImage {
     let mut out = RgbaImage::new(w, h);
     let sample = |x: i32, y: i32| -> f32 {
         let sx = if wrap { x.rem_euclid(w as i32) } else { x.clamp(0, w as i32 - 1) } as usize;
@@ -260,7 +339,7 @@ fn height_to_normal(height: &[f32], w: u32, h: u32, strength: f32, wrap: bool) -
 }
 
 #[inline]
-fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(crate) fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [
         a[0] + (b[0] - a[0]) * t,
@@ -270,12 +349,12 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 #[inline]
-fn scale3(c: [f32; 3], k: f32) -> [f32; 3] {
+pub(crate) fn scale3(c: [f32; 3], k: f32) -> [f32; 3] {
     [(c[0] * k).clamp(0.0, 1.0), (c[1] * k).clamp(0.0, 1.0), (c[2] * k).clamp(0.0, 1.0)]
 }
 
 #[inline]
-fn to_rgba8(rgb: [f32; 3], a: f32) -> Rgba<u8> {
+pub(crate) fn to_rgba8(rgb: [f32; 3], a: f32) -> Rgba<u8> {
     Rgba([
         (rgb[0].clamp(0.0, 1.0) * 255.0) as u8,
         (rgb[1].clamp(0.0, 1.0) * 255.0) as u8,
@@ -414,18 +493,18 @@ fn synth_bark(style: &str, size: u32) -> ProceduralPbrSet {
 // Fast Bounding-Box Stamped 512x512 Botanical Foliage & Flower Canvas
 // =========================================================================
 
-struct LeafCanvas {
-    w: usize,
-    h: usize,
-    rgb: Vec<[f32; 3]>,
-    alpha: Vec<f32>,
-    height: Vec<f32>,
-    rough: Vec<f32>,
-    trans: Vec<f32>,
+pub(crate) struct LeafCanvas {
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) rgb: Vec<[f32; 3]>,
+    pub(crate) alpha: Vec<f32>,
+    pub(crate) height: Vec<f32>,
+    pub(crate) rough: Vec<f32>,
+    pub(crate) trans: Vec<f32>,
 }
 
 impl LeafCanvas {
-    fn new(size: u32) -> Self {
+    pub(crate) fn new(size: u32) -> Self {
         let n = (size * size) as usize;
         Self {
             w: size as usize,
@@ -439,14 +518,14 @@ impl LeafCanvas {
     }
 
     #[inline]
-    fn px_to_uv(&self, ix: usize, iy: usize) -> (f32, f32) {
+    pub(crate) fn px_to_uv(&self, ix: usize, iy: usize) -> (f32, f32) {
         let px = (ix as f32 + 0.5) / self.w as f32;
         let py = 1.0 - (iy as f32 + 0.5) / self.h as f32;
         (px, py)
     }
 
     #[inline]
-    fn uv_bounds(&self, min_x: f32, max_x: f32, min_y: f32, max_y: f32) -> (usize, usize, usize, usize) {
+    pub(crate) fn uv_bounds(&self, min_x: f32, max_x: f32, min_y: f32, max_y: f32) -> (usize, usize, usize, usize) {
         let x0 = ((min_x * self.w as f32).floor() as i32).clamp(0, self.w as i32 - 1) as usize;
         let x1 = ((max_x * self.w as f32).ceil() as i32).clamp(0, self.w as i32 - 1) as usize;
         // Note py = 1 - y/h => min_y corresponds to larger iy
@@ -456,7 +535,7 @@ impl LeafCanvas {
     }
 
     #[inline]
-    fn blend_pixel(&mut self, ix: usize, iy: usize, col: [f32; 3], a: f32, h: f32, r: f32, t: f32) {
+    pub(crate) fn blend_pixel(&mut self, ix: usize, iy: usize, col: [f32; 3], a: f32, h: f32, r: f32, t: f32) {
         if a <= 0.01 {
             return;
         }
@@ -477,7 +556,7 @@ impl LeafCanvas {
         self.trans[idx] = t * a + self.trans[idx] * (1.0 - a);
     }
 
-    fn stamp_twig(&mut self, ax: f32, ay: f32, bx: f32, by: f32, w0: f32, w1: f32, col: [f32; 3]) {
+    pub(crate) fn stamp_twig(&mut self, ax: f32, ay: f32, bx: f32, by: f32, w0: f32, w1: f32, col: [f32; 3]) {
         let pad = w0.max(w1) * 1.6 + 0.008;
         let (x0, x1, y0, y1) = self.uv_bounds(ax.min(bx) - pad, ax.max(bx) + pad, ay.min(by) - pad, ay.max(by) + pad);
         let bax = bx - ax;
@@ -501,7 +580,7 @@ impl LeafCanvas {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn stamp_leaf(
+    pub(crate) fn stamp_leaf(
         &mut self,
         cx: f32,
         cy: f32,
@@ -577,7 +656,7 @@ impl LeafCanvas {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn stamp_floret(&mut self, fx: f32, fy: f32, fr: f32, petals: f32, rot: f32, center_col: [f32; 3], outer_col: [f32; 3], depth_mod: f32) {
+    pub(crate) fn stamp_floret(&mut self, fx: f32, fy: f32, fr: f32, petals: f32, rot: f32, center_col: [f32; 3], outer_col: [f32; 3], depth_mod: f32) {
         let pad = fr * 1.18;
         let (x0, x1, y0, y1) = self.uv_bounds(fx - pad, fx + pad, fy - pad, fy + pad);
         for iy in y0..=y1 {
@@ -602,10 +681,411 @@ impl LeafCanvas {
         }
     }
 
-    /// Dilate RGB outward into alpha=0 texels (4-pass neighbor bleed) so mipmaps never show dark halos!
-    fn finalize(self, fallback_bleed: [f32; 3], normal_strength: f32) -> ProceduralPbrSet {
+    /// Stamp a smooth quadratic Bezier curved petiole/rachis with start-to-end color gradient.
+    #[allow(clippy::too_many_arguments)]
+    fn stamp_curved_twig(
+        &mut self,
+        p0: (f32, f32),
+        p1: (f32, f32),
+        p2: (f32, f32),
+        w0: f32,
+        w1: f32,
+        col0: [f32; 3],
+        col1: [f32; 3],
+        segs: usize,
+    ) {
+        let n = segs.max(2);
+        let mut ax = p0.0;
+        let mut ay = p0.1;
+        for i in 1..=n {
+            let t0 = (i - 1) as f32 / n as f32;
+            let t1 = i as f32 / n as f32;
+            let mt = 1.0 - t1;
+            let bx = mt * mt * p0.0 + 2.0 * mt * t1 * p1.0 + t1 * t1 * p2.0;
+            let by = mt * mt * p0.1 + 2.0 * mt * t1 * p1.1 + t1 * t1 * p2.1;
+            let wa = w0 + (w1 - w0) * t0;
+            let wb = w0 + (w1 - w0) * t1;
+            let col = lerp3(col0, col1, (t0 + t1) * 0.5);
+            self.stamp_twig(ax, ay, bx, by, wa, wb, col);
+            ax = bx;
+            ay = by;
+        }
+    }
+
+    /// Authentic Hybrid Tea Rose leaflet stamper (Round 5 Hero PBR):
+    /// Razor-crisp forward-hooked sawtooth serration (`serrate = 16.0`), sunlit garden emerald cuticle
+    /// (`[0.10, 0.28, 0.06]` -> `[0.20, 0.42, 0.11]`) with subtle burgundy tooth tips, deep recessed
+    /// pinnate + reticulate vein relief (`norm_str = 4.0`), and crisp glossy waxy cuticle roughness (`0.08..0.20`)!
+    #[allow(clippy::too_many_arguments)]
+    fn stamp_rose_leaflet(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        angle: f32,
+        curve: f32,
+        len: f32,
+        wid: f32,
+        serrate: f32,
+        shade: f32,
+        seed: u32,
+    ) {
+        let ca = angle.cos();
+        let sa = angle.sin();
+        let pad = wid * 0.78 + len * curve.abs() + 0.02;
+        let ex = cx + ca * len;
+        let ey = cy + sa * len;
+        let (x0, x1, y0, y1) = self.uv_bounds(
+            cx.min(ex) - pad,
+            cx.max(ex) + pad,
+            cy.min(ey) - pad,
+            cy.max(ey) + pad,
+        );
+        let tooth_shift = hash1(seed.wrapping_add(17)) * 0.35;
+        let antho_bias = 0.80 + hash1(seed.wrapping_add(41)) * 0.38;
+
+        for iy in y0..=y1 {
+            for ix in x0..=x1 {
+                let (px, py) = self.px_to_uv(ix, iy);
+                let dx = px - cx;
+                let dy = py - cy;
+                let along = dx * ca + dy * sa;
+                let across_raw = -dx * sa + dy * ca;
+                let u = along / len.max(1e-5);
+                if u < -0.03 || u > 1.04 {
+                    continue;
+                }
+                let u01 = u.clamp(0.0, 1.0);
+                let spine_off = curve * len * u01 * u01;
+                let across = across_raw - spine_off;
+
+                // Broad ovate-acuminate rose leaflet silhouette: rounded lower belly tapering to crisp acuminate tip
+                let base_bell = smooth(u01 / 0.24).max(0.0).powf(0.46);
+                let tip_taper = (1.0 - u01).max(0.0).powf(0.84) * (1.0 + 0.42 * u01 * (1.0 - u01));
+                let mut profile = base_bell * (0.20 + 0.80 * tip_taper) * 1.18;
+
+                // Sharp asymmetric forward-hooked sawtooth rose serration (`serrate = 16.0`)
+                let side_off = if across >= 0.0 { 0.0 } else { 0.32 };
+                let s_phase = (u01 * serrate + side_off + tooth_shift).fract();
+                let saw = if s_phase < 0.75 {
+                    (s_phase / 0.75).max(0.0).powf(0.66)
+                } else {
+                    ((1.0 - s_phase) / 0.25).max(0.0).powf(1.12)
+                };
+                let tooth_env = smooth((u01 - 0.06) / 0.08) * smooth((0.95 - u01) / 0.07);
+                profile *= 1.0 - 0.125 * tooth_env + 0.175 * saw * tooth_env;
+
+                let half_w = wid * 0.5 * profile;
+                let v = across.abs() / half_w.max(1e-5);
+                if v > 1.10 {
+                    continue;
+                }
+                let aa = smooth((1.015 - v) / 0.048) * smooth((1.02 - u) / 0.032) * smooth((u + 0.02) / 0.038);
+                if aa <= 0.01 {
+                    continue;
+                }
+
+                // Deep recessed primary midrib + arched pinnate lateral veins + crisp reticulate vein web
+                let adx = across.abs();
+                let mid_w = wid * (0.032 * (1.0 - u01 * 0.55) + 0.007);
+                let mid_trough = (1.0 - (adx / (mid_w * 2.2).max(1e-5)).min(1.0)).max(0.0).powf(1.45);
+                let midrib = (1.0 - (adx / mid_w.max(1e-5)).min(1.0)).max(0.0).powf(2.0);
+                let mid_core = (1.0 - (adx / (mid_w * 0.42).max(1e-5)).min(1.0)).max(0.0).powf(1.6);
+
+                let vn = adx / wid.max(1e-5);
+                let lat_warp = (tile_fbm(px, py, 10, 10, 2, seed.wrapping_add(251)) - 0.5) * 0.19;
+                let lat_coord = u01 * (serrate * 0.46) - vn * 2.15 - vn * vn * 1.85 + lat_warp;
+                let lat_frac = lat_coord.rem_euclid(1.0);
+                let lat_d = (lat_frac - 0.5).abs() * 2.0;
+                let lat_vein = (1.0 - smooth(lat_d / 0.145)) * (1.0 - v * 0.24) * smooth((u01 - 0.04) / 0.08);
+                let lat_valley = (1.0 - smooth(lat_d / 0.34)) * (1.0 - v * 0.28) * smooth((u01 - 0.04) / 0.08);
+                let cushion = (lat_frac * PI).sin().max(0.0).powf(0.56) * (1.0 - midrib * 0.88);
+
+                // Crisp two-tier reticulated botanical vein webbing & plump glossy waxy micro-cell domes
+                let net_a = tile_fbm(px, py, 24, 24, 3, seed.wrapping_add(311));
+                let net_b = tile_fbm(px + 0.31, py + 0.19, 44, 44, 3, seed.wrapping_add(359));
+                let da = (net_a - 0.5).abs() * 2.0;
+                let db = (net_b - 0.5).abs() * 2.0;
+                let r_a = 1.0 - smooth(da / 0.145);
+                let r_b = 1.0 - smooth(db / 0.155);
+                let retic = (r_a * 0.70 + r_b * 0.46).min(1.0) * (1.0 - midrib * 0.88);
+                let fine_domes = (smooth(da / 0.36) * 0.58 + smooth(db / 0.40) * 0.42)
+                    * (1.0 - midrib * 0.86)
+                    * (1.0 - lat_vein * 0.62);
+
+                // Sunlit garden emerald rose cuticle ([0.10, 0.28, 0.06] -> [0.20, 0.42, 0.11])
+                let fold = if across >= 0.0 { 1.035 } else { 0.965 };
+                let cuticle_var = tile_fbm(px, py, 14, 14, 3, seed.wrapping_add(419));
+                let micro_wax = tile_noise(px, py, 64, 64, seed.wrapping_add(467));
+                let mut col = scale3(
+                    lerp3(
+                        [0.100, 0.280, 0.060],
+                        [0.200, 0.420, 0.110],
+                        (u01 * 0.26 + (1.0 - v * 0.52) * 0.20 + cushion * 0.22 + fine_domes * 0.18 + cuticle_var * 0.14)
+                            .clamp(0.0, 1.0),
+                    ),
+                    shade * fold,
+                );
+                // Recessed vein crevice shading + crisp olive-emerald midrib/lateral veins (basal midrib wine-tinted)
+                col = scale3(col, 0.92 + cushion * 0.10 + fine_domes * 0.06 - retic * 0.07);
+                let basal_red = smooth((0.40 - u01) / 0.32);
+                let vein_col = lerp3([0.22, 0.42, 0.12], [0.38, 0.14, 0.11], basal_red * 0.52);
+                col = lerp3(col, vein_col, (mid_core * 0.64 + lat_vein * 0.26 + retic * 0.12).min(1.0));
+
+                // Subtle burgundy tooth tips & faint apex anthocyanin wash
+                let antho_var = smooth((tile_fbm(px + 0.17, py + 0.29, 9, 9, 2, seed.wrapping_add(523)) - 0.34) / 0.44);
+                let tooth_tip = smooth((v - 0.78) / 0.22) * (0.28 + 0.72 * saw.max(0.0).powf(1.05));
+                let apex_blush = smooth((u01 - 0.86) / 0.14) * 0.42;
+                let rim_antho = ((tooth_tip + apex_blush) * (0.55 + 0.45 * antho_var) * antho_bias).clamp(0.0, 1.0);
+                let antho_col = lerp3([0.31, 0.078, 0.085], [0.42, 0.105, 0.108], saw);
+                col = lerp3(col, antho_col, (rim_antho * 0.58).clamp(0.0, 0.62));
+
+                // Deep recessed pinnate + reticulate vein relief (norm_str = 4.0)
+                let h = (0.46
+                    + (1.0 - v * v).max(0.0) * 0.14
+                    + cushion * 0.24
+                    + fine_domes * 0.17
+                    - mid_trough * 0.10
+                    - midrib * 0.28
+                    + mid_core * 0.07
+                    - lat_valley * 0.10
+                    - lat_vein * 0.23
+                    - retic * 0.17
+                    + (cuticle_var - 0.5) * 0.032)
+                    .clamp(0.04, 0.98);
+                // Crisp glossy dark-emerald rose cuticle roughness (0.08..0.20)
+                let wax_breakup = smooth((cuticle_var - 0.58) / 0.26) * 0.024;
+                let groove_r = (midrib * 0.062 + lat_vein * 0.055 + retic * 0.040).min(0.088);
+                let r = (0.108
+                    - cushion * 0.022
+                    - fine_domes * 0.014
+                    + groove_r
+                    + rim_antho * 0.026
+                    + wax_breakup
+                    + (micro_wax - 0.5) * 0.018)
+                    .clamp(0.08, 0.20);
+                let tr = (0.48 + cushion * 0.09 - midrib * 0.22 - lat_vein * 0.10 - rim_antho * 0.08).clamp(0.22, 0.64);
+                self.blend_pixel(ix, iy, col, aa, h, r, tr);
+            }
+        }
+    }
+
+    /// Authentic crinkled, deeply-incised, puckered Solanum tomato leaflet stamper (Round 5 Hero PBR):
+    /// Crisp high-frequency quilted bullate & rugose reticulate vein relief (`norm_str = 4.8`), lifted
+    /// sunlit olive-green foliage (`[0.16, 0.34, 0.08]` -> `[0.28, 0.48, 0.13]`), crisp jagged incised
+    /// margins, subtle anthocyanin edge tinges, and varied raised-dome gloss vs matte vein furrows
+    /// (`roughness = 0.22..0.68`)!
+    #[allow(clippy::too_many_arguments)]
+    fn stamp_tomato_leaflet(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        angle: f32,
+        curve: f32,
+        len: f32,
+        wid: f32,
+        lobes: f32,
+        serrate: f32,
+        shade: f32,
+        seed: u32,
+    ) {
+        let ca = angle.cos();
+        let sa = angle.sin();
+        let pad = wid * 0.84 + len * curve.abs() + 0.02;
+        let ex = cx + ca * len;
+        let ey = cy + sa * len;
+        let (x0, x1, y0, y1) = self.uv_bounds(
+            cx.min(ex) - pad,
+            cx.max(ex) + pad,
+            cy.min(ey) - pad,
+            cy.max(ey) + pad,
+        );
+        let phase_j = hash1(seed.wrapping_add(23)) * 0.5;
+        let leaflet_antho = 0.42 + hash1(seed.wrapping_add(907)) * 0.76;
+
+        for iy in y0..=y1 {
+            for ix in x0..=x1 {
+                let (px, py) = self.px_to_uv(ix, iy);
+                let dx = px - cx;
+                let dy = py - cy;
+                let along = dx * ca + dy * sa;
+                let across_raw = -dx * sa + dy * ca;
+                let u = along / len.max(1e-5);
+                if u < -0.03 || u > 1.04 {
+                    continue;
+                }
+                let u01 = u.clamp(0.0, 1.0);
+                let spine_off = curve * len * u01 * u01;
+                let across = across_raw - spine_off;
+
+                // Ovate-lanceolate base envelope with crisp deeply-incised jagged Solanum lobes + irregular teeth
+                let mut profile = (u01 * PI).sin().max(0.0).powf(0.55) * (1.17 - 0.34 * u01);
+                let side_off = if across >= 0.0 { 0.0 } else { 0.27 };
+                let mut tooth_val = 0.0f32;
+                if lobes > 0.5 {
+                    let lobe_env = smooth((u01 - 0.06) / 0.09) * smooth((0.92 - u01) / 0.11);
+                    let lobe_u = u01 * lobes + side_off + phase_j;
+                    let lp = lobe_u.fract();
+                    let l_idx = lobe_u.floor();
+                    let l_irreg = 0.84 + 0.30 * ((l_idx * 2.13 + seed as f32 * 0.37).sin() * 0.5 + 0.5);
+                    // Crisp forward-angled deeply incised asymmetrical clefts
+                    let cleft = if lp < 0.74 {
+                        (lp / 0.74).max(0.0).powf(0.58)
+                    } else {
+                        ((1.0 - lp) / 0.26).max(0.0).powf(0.86)
+                    };
+                    profile *= 1.0 - 0.46 * lobe_env + 0.50 * cleft * l_irreg * lobe_env;
+                }
+                if serrate > 0.5 {
+                    let t_coord = u01 * serrate + side_off * 1.4;
+                    let tp = t_coord.fract();
+                    let t_idx = t_coord.floor();
+                    let t_irreg = 0.76 + 0.42 * ((t_idx * 3.17 + side_off * 5.0).sin() * 0.5 + 0.5);
+                    let tooth = if tp < 0.68 {
+                        (tp / 0.68).max(0.0).powf(0.72)
+                    } else {
+                        ((1.0 - tp) / 0.32).max(0.0).powf(0.85)
+                    };
+                    tooth_val = tooth;
+                    let t_env = smooth((u01 - 0.05) / 0.07) * smooth((0.96 - u01) / 0.06);
+                    profile *= 1.0 - 0.12 * t_env + 0.175 * tooth * t_irreg * t_env;
+                }
+
+                let half_w = wid * 0.5 * profile;
+                let v = across.abs() / half_w.max(1e-5);
+                if v > 1.10 {
+                    continue;
+                }
+                let aa = smooth((1.015 - v) / 0.048) * smooth((1.02 - u) / 0.032) * smooth((u + 0.02) / 0.036);
+                if aa <= 0.01 {
+                    continue;
+                }
+
+                // Crisp high-frequency quilted bullate blister surface & deeply recessed primary/lateral/reticulate veins
+                let adx = across.abs();
+                let mid_w = wid * (0.042 * (1.0 - u01 * 0.54) + 0.009);
+                let mid_valley = (1.0 - (adx / (mid_w * 2.2).max(1e-5)).min(1.0)).max(0.0).powf(1.45);
+                let midrib = (1.0 - (adx / mid_w.max(1e-5)).min(1.0)).max(0.0).powf(2.0);
+                let mid_core = (1.0 - (adx / (mid_w * 0.40).max(1e-5)).min(1.0)).max(0.0).powf(1.6);
+
+                let vn = adx / wid.max(1e-5);
+                let lat_warp = (tile_fbm(px, py, 12, 12, 2, seed.wrapping_add(487)) - 0.5) * 0.28;
+                let lat_coord = u01 * lobes.max(3.5) * 1.44 - vn * 2.25 - vn * vn * 1.55 + lat_warp;
+                let lat_frac = lat_coord.rem_euclid(1.0);
+                let lat_d = (lat_frac - 0.5).abs() * 2.0;
+                let lat_vein = (1.0 - smooth(lat_d / 0.165)) * (1.0 - v * 0.22);
+                let lat_valley = (1.0 - smooth(lat_d / 0.34)) * (1.0 - v * 0.26);
+
+                // 3-tier crisp high-frequency quilted bullate blisters + rugose reticulate vein channels
+                let crinkle_a = tile_fbm(px, py, 20, 20, 3, seed.wrapping_add(509));
+                let crinkle_b = tile_fbm(px + 0.23, py + 0.41, 38, 38, 3, seed.wrapping_add(613));
+                let crinkle_c = tile_fbm(px + 0.47, py + 0.13, 68, 68, 2, seed.wrapping_add(677));
+                let fuzz_n = tile_noise(px, py, 108, 108, seed.wrapping_add(733)) * 0.56
+                    + tile_noise(px, py, 180, 180, seed.wrapping_add(811)) * 0.44;
+
+                let da = (crinkle_a - 0.5).abs() * 2.0;
+                let db = (crinkle_b - 0.5).abs() * 2.0;
+                let dc = (crinkle_c - 0.5).abs() * 2.0;
+                let retic_a = 1.0 - smooth(da / 0.155);
+                let retic_b = 1.0 - smooth(db / 0.165);
+                let retic_c = 1.0 - smooth(dc / 0.175);
+                let retic = (retic_a * 0.64 + retic_b * 0.48 + retic_c * 0.30).min(1.0) * (1.0 - midrib * 0.85);
+
+                let blister = (smooth(da / 0.32).max(0.0).powf(0.62) * 0.46
+                    + smooth(db / 0.36).max(0.0).powf(0.68) * 0.34
+                    + smooth(dc / 0.40).max(0.0).powf(0.74) * 0.20)
+                    .clamp(0.0, 1.0);
+                let quilt = ((lat_frac * PI).sin().max(0.0).powf(0.46) * 0.42 + blister * 0.58)
+                    * (1.0 - midrib * 0.88)
+                    * (1.0 - lat_vein * 0.64);
+
+                // Lifted crisp sunlit olive-green foliage ([0.16, 0.34, 0.08] -> [0.28, 0.48, 0.13])
+                let fold = if across >= 0.0 { 1.04 } else { 0.96 };
+                let mut col = scale3(
+                    lerp3(
+                        [0.160, 0.340, 0.080],
+                        [0.280, 0.480, 0.130],
+                        (quilt * 0.56 + u01 * 0.20 + blister * 0.16 + fuzz_n * 0.08).clamp(0.0, 1.0),
+                    ),
+                    shade * fold,
+                );
+                // Crisp recessed olive-shadow venation & bright central midrib cord
+                let dark_crevice = (lat_vein * 0.52 + retic * 0.46 + mid_valley * 0.26).clamp(0.0, 0.80);
+                col = lerp3(col, [0.095, 0.225, 0.052], dark_crevice * 0.58);
+                col = scale3(col, 0.91 + quilt * 0.17);
+                col = lerp3(col, [0.30, 0.46, 0.16], mid_core * 0.48);
+
+                // Subtle purple-burgundy anthocyanin vein & margin stress tinges
+                let stress_n = tile_fbm(px + 0.13, py + 0.37, 6, 6, 3, seed.wrapping_add(881));
+                let stress_patch = smooth((stress_n - 0.58) / 0.19);
+                let edge_zone = (smooth((v - 0.68) / 0.30) * (0.48 + 0.52 * tooth_val)
+                    + smooth((u01 - 0.82) / 0.18) * 0.44)
+                    .clamp(0.0, 1.0);
+                let antho_edge = (edge_zone * stress_patch * leaflet_antho).clamp(0.0, 1.0);
+                let antho_vein = (midrib * smooth((0.46 - u01) / 0.34) * 0.48
+                    + (lat_vein * 0.55 + retic * 0.45) * stress_patch * 0.42)
+                    .clamp(0.0, 1.0);
+                col = lerp3(col, [0.250, 0.098, 0.160], (antho_edge * 0.54).clamp(0.0, 0.58));
+                col = lerp3(col, [0.225, 0.115, 0.160], (antho_vein * 0.40).clamp(0.0, 0.44));
+
+                // Subtle glandular trichome fuzz along outer margin
+                let rim_fuzz = smooth((v - 0.78) / 0.22) * (0.55 + 0.45 * fuzz_n);
+                col = lerp3(col, [0.34, 0.47, 0.22], (rim_fuzz * 0.22).clamp(0.0, 0.26));
+
+                // High-frequency quilted bullate & rugose reticulate height relief for norm_str = 4.8
+                let h = (0.38
+                    + (1.0 - v * v).max(0.0) * 0.10
+                    + quilt * 0.48
+                    - mid_valley * 0.11
+                    - midrib * 0.30
+                    + mid_core * 0.07
+                    - lat_valley * 0.10
+                    - lat_vein * 0.25
+                    - retic * 0.23
+                    + (fuzz_n - 0.5) * 0.06)
+                    .clamp(0.03, 0.99);
+                // Varied raised-dome gloss vs matte vein furrows (roughness = 0.22..0.68)!
+                let furrow_r = (midrib * 0.22 + lat_vein * 0.20 + retic * 0.18).min(0.28);
+                let r = (0.44
+                    - quilt * 0.21
+                    + furrow_r
+                    + rim_fuzz * 0.12
+                    + antho_edge * 0.04
+                    + (fuzz_n - 0.5) * 0.08)
+                    .clamp(0.22, 0.68);
+                // Warm sunlit garden translucency (0.58..0.86)
+                let tr = (0.74 + quilt * 0.10 + v * 0.04 - midrib * 0.14 - lat_vein * 0.08 - antho_edge * 0.10)
+                    .clamp(0.56, 0.86);
+                self.blend_pixel(ix, iy, col, aa, h, r, tr);
+            }
+        }
+    }
+
+    /// Dilate RGB outward into alpha=0 texels (8-pass neighbor bleed) so mipmaps never show dark halos!
+    pub(crate) fn finalize(mut self, fallback_bleed: [f32; 3], normal_strength: f32) -> ProceduralPbrSet {
         let w = self.w;
         let h = self.h;
+
+        // Global UV-wrap top/bottom bleed protection for all non-tileable alpha-cutout foliage/flower cards:
+        // Only engage when the perimeter is predominantly transparent (i.e. an alpha-cutout card, never a full opaque tile).
+        let mut border_sum = 0.0f32;
+        let border_cnt = (w * 2 + h * 2).max(1) as f32;
+        for x in 0..w {
+            border_sum += self.alpha[x] + self.alpha[(h - 1) * w + x];
+        }
+        for y in 0..h {
+            border_sum += self.alpha[y * w] + self.alpha[y * w + (w - 1)];
+        }
+        if (border_sum / border_cnt) < 0.50 && h >= 10 {
+            for x in 0..w {
+                for y in 0..3 {
+                    self.alpha[y * w + x] = 0.0;
+                    self.alpha[(h - 1 - y) * w + x] = 0.0;
+                }
+                self.alpha[3 * w + x] *= 0.5;
+                self.alpha[(h - 4) * w + x] *= 0.5;
+            }
+        }
+
         let mut bleed_rgb = self.rgb.clone();
         let mut filled: Vec<bool> = self.alpha.iter().map(|&a| a > 0.08).collect();
         for _pass in 0..8 {
@@ -653,14 +1133,17 @@ impl LeafCanvas {
             for x in 0..w {
                 let i = y * w + x;
                 let a = self.alpha[i];
-                let n = (tile_noise(x as f32 / w as f32, y as f32 / h as f32, 24, 24, 43) - 0.5) * 0.05;
+                let raw_n = (tile_noise(x as f32 / w as f32, y as f32 / h as f32, 24, 24, 43) - 0.5) * 0.05;
                 let col = if filled[i] {
+                    // Attenuate low-frequency yellow-blue tint noise on luminous pure-white petals (e.g. orchid/velvet petals)
+                    let min_ch = bleed_rgb[i][0].min(bleed_rgb[i][1]).min(bleed_rgb[i][2]);
+                    let n = raw_n * (1.0 - smooth((min_ch - 0.86) / 0.10) * 0.86);
                     [bleed_rgb[i][0] + n, bleed_rgb[i][1] + n, bleed_rgb[i][2] + n * 0.5]
                 } else {
                     fallback_bleed
                 };
                 diff.put_pixel(x as u32, y as u32, to_rgba8(col, a));
-                let rv = (self.rough[i].clamp(0.12, 0.98) * 255.0) as u8;
+                let rv = (self.rough[i].clamp(0.06, 0.98) * 255.0) as u8;
                 rough.put_pixel(x as u32, y as u32, Rgba([rv, rv, rv, 255]));
                 let tv = (self.trans[i].clamp(0.0, 1.0) * 255.0) as u8;
                 trans.put_pixel(x as u32, y as u32, Rgba([tv, tv, tv, 255]));
@@ -754,40 +1237,218 @@ fn synth_leaf_card(style: &str, size: u32) -> ProceduralPbrSet {
             }
         }
         "sunflower_cordate" => {
-            // Single broad rough heart-shaped (cordate) serrated sunflower leaf + sturdy petiole!
-            bleed = [0.22, 0.44, 0.15];
-            c.stamp_twig(0.50, 0.02, 0.50, 0.24, 0.028, 0.020, [0.26, 0.44, 0.16]);
+            // Broad heart-shaped (cordate) sunlit olive-green Helianthus annuus leaf (Round 5 Hero PBR):
+            // Crisp sunlit high-frequency quilted bullate & rugose reticulate vein relief (norm_str = 4.8),
+            // lifted crisp sunlit olive-green foliage ([0.16, 0.34, 0.08] -> [0.28, 0.48, 0.13]),
+            // varied raised-dome gloss vs matte vein furrows (roughness = 0.22..0.68), and tiny sun specks!
+            bleed = [0.21, 0.40, 0.10];
+            norm_str = 4.8;
+            c.stamp_curved_twig(
+                (0.494, 0.032),
+                (0.499, 0.14),
+                (0.50, 0.258),
+                0.025,
+                0.018,
+                [0.20, 0.36, 0.10],
+                [0.29, 0.47, 0.14],
+                6,
+            );
+            // Signature Helianthus 3-nerved palmate-pinnate vein architecture (evaluated with subtle organic warp)
+            let primary_3nerve: [((f32, f32), (f32, f32), (f32, f32), f32); 2] = [
+                // Suprabasal main lateral nerve sweeping from cordate hub toward mid-upper margin
+                ((0.00, 0.265), (0.19, 0.34), (0.31, 0.58), 0.015),
+                // Lower basal auricle branch sweeping down-out into the heart lobe
+                ((0.06, 0.285), (0.17, 0.22), (0.31, 0.25), 0.011),
+            ];
+            let sec_veins: [((f32, f32), (f32, f32), (f32, f32), f32); 6] = [
+                ((0.00, 0.42), (0.15, 0.49), (0.28, 0.64), 0.010),
+                ((0.00, 0.56), (0.12, 0.62), (0.21, 0.74), 0.009),
+                ((0.00, 0.69), (0.08, 0.75), (0.14, 0.84), 0.008),
+                ((0.00, 0.81), (0.04, 0.85), (0.07, 0.90), 0.0065),
+                // Outer downward-branching twigs off the big suprabasal nerve
+                ((0.15, 0.33), (0.26, 0.33), (0.38, 0.40), 0.0085),
+                ((0.22, 0.42), (0.30, 0.46), (0.35, 0.52), 0.0075),
+            ];
+
             for iy in 0..c.h {
                 for ix in 0..c.w {
                     let (px, py) = c.px_to_uv(ix, iy);
-                    let dx = px - 0.50;
-                    let dy = py - 0.24;
-                    if dy < -0.14 || dy > 0.74 {
+                    if py < 0.09 || py > 0.962 {
                         continue;
                     }
-                    // Heart-shaped cordate basal lobes dipping slightly below petiole join (dy = 0)
-                    let t = ((dy + 0.10) / 0.80).clamp(0.0, 1.0);
-                    let basal_lobe = if dy < 0.02 {
-                        let notch = smooth((dx.abs() - 0.03) / 0.07);
-                        notch * smooth((dy + 0.10) / 0.12)
+                    let spine_x = 0.50 + 0.008 * (((py - 0.25) / 0.70).clamp(0.0, 1.0) * PI).sin();
+                    let dx = px - spine_x;
+                    let adx = dx.abs();
+                    let t = ((py - 0.125) / 0.825).clamp(0.0, 1.0);
+
+                    // True cordate heart basal sinus curving down to lush ear-lobes at |dx| ≈ 0.17
+                    let sb = (adx / 0.38).clamp(0.0, 1.0);
+                    let y_bottom = 0.258 - 0.132 * (sb * PI).sin().max(0.0).powf(0.84) + 0.044 * sb * sb;
+                    let basal_aa = smooth((py - y_bottom) / 0.018);
+                    if basal_aa <= 0.01 {
+                        continue;
+                    }
+
+                    // Broad lush heart shoulders at py ≈ 0.32 tapering to natural softly pointed acuminate tip at py = 0.95
+                    let base_w = if py >= 0.32 {
+                        let u_up = ((py - 0.32) / 0.63).clamp(0.0, 1.0);
+                        let tip_pinch = 1.0 - 0.12 * smooth((u_up - 0.66) / 0.34);
+                        0.418 * (1.0 - u_up.max(0.0).powf(1.56)) * tip_pinch
                     } else {
-                        1.0
+                        let u_lo = ((0.32 - py) / 0.195).clamp(0.0, 1.0);
+                        0.418 * (1.0 - 0.54 * u_lo * u_lo)
                     };
-                    let teeth = 0.94 + 0.06 * ((t * 22.0).sin().abs());
-                    let half_w = 0.42 * (t * PI).sin().powf(0.58) * (1.28 - 0.55 * t) * teeth;
-                    let v = dx.abs() / half_w.max(0.005);
-                    let aa = smooth((1.02 - v) / 0.05) * smooth((0.72 - dy) / 0.04) * basal_lobe;
+
+                    // Organically irregular natural dentate-serrate Helianthus teeth
+                    let side_off = if dx >= 0.0 { 0.0 } else { 0.37 };
+                    let tooth_u = t * 11.5 + side_off;
+                    let ph = tooth_u.fract();
+                    let t_idx = tooth_u.floor();
+                    let irreg = 0.78 + 0.38 * ((t_idx * 2.37 + side_off * 4.5).sin() * 0.5 + 0.5);
+                    let saw_raw = if ph < 0.65 {
+                        ph / 0.65
+                    } else {
+                        (1.0 - ph) / 0.35
+                    };
+                    let saw = smooth(saw_raw).max(0.0).powf(0.84);
+                    let tooth_env = smooth((py - 0.16) / 0.08) * smooth((0.91 - py) / 0.08);
+                    let half_w = (base_w * (1.0 - 0.058 * tooth_env + 0.100 * saw * irreg * tooth_env)).max(0.003);
+
+                    let v = adx / half_w;
+                    if v > 1.08 {
+                        continue;
+                    }
+                    let aa = smooth((1.02 - v) / 0.044) * smooth((0.955 - py) / 0.026) * basal_aa;
                     if aa <= 0.01 {
                         continue;
                     }
-                    let midrib = (1.0 - (dx.abs() / 0.022).min(1.0)).powf(2.0) * (1.0 - t * 0.5);
-                    let lat = ((t * 7.0 - dx.abs() * 3.2).fract() - 0.5).abs() * 2.0;
-                    let vein = (1.0 - smooth(lat / 0.16)) * (1.0 - v * 0.55) * 0.45;
-                    let tot_v = (midrib + vein).min(1.0);
-                    let rough_n = tile_fbm(px, py, 16, 16, 3, 211);
-                    let mut col = lerp3([0.18, 0.38, 0.13], [0.30, 0.52, 0.18], t * 0.6 + rough_n * 0.4);
-                    col = lerp3(col, [0.48, 0.62, 0.24], tot_v * 0.55);
-                    c.blend_pixel(ix, iy, col, aa, 0.50 + tot_v * 0.25 + rough_n * 0.10, 0.64, 0.55);
+
+                    // Deep recessed primary central midrib + subtly organic-warped 3-nerved veins & arched secondaries
+                    let mid_d = if py >= 0.25 {
+                        adx
+                    } else {
+                        (adx * adx + (py - 0.25).powi(2)).max(0.0).sqrt()
+                    };
+                    let mid_w = (0.021 * (1.0 - t * 0.66) + 0.0045).max(1e-5);
+                    let mid_valley = (1.0 - (mid_d / (mid_w * 2.3).max(1e-5)).min(1.0)).max(0.0).powf(1.4);
+                    let midrib = (1.0 - (mid_d / mid_w).min(1.0)).max(0.0).powf(1.9);
+                    let mid_core = (1.0 - (mid_d / (mid_w * 0.40).max(1e-5)).min(1.0)).max(0.0).powf(1.6);
+
+                    // Continuous organic lateral vein warp (vanishes at midrib so center hub joins seamlessly)
+                    let asym_fade = smooth((adx - 0.015) / 0.055);
+                    let w_vx = (tile_fbm(px, py, 6, 6, 2, 203) - 0.5) * 0.016 * asym_fade;
+                    let w_vy = (tile_fbm(px + 0.29, py + 0.17, 6, 6, 2, 209) - 0.5) * 0.020 * asym_fade;
+                    let qx = (adx + w_vx).max(0.0);
+                    let qy = py + w_vy;
+
+                    let mut v_prim = midrib;
+                    let mut v_prim_valley = mid_valley;
+                    for &(p0, p1, p2, wv) in &primary_3nerve {
+                        let (d, vt) = quad_bezier_dist(qx, qy, p0, p1, p2);
+                        let vw = (wv * (1.0 - vt * 0.60) + 0.0032).max(1e-5);
+                        let g = (1.0 - (d / vw).min(1.0)).max(0.0).powf(1.85);
+                        let gv = (1.0 - (d / (vw * 2.3).max(1e-5)).min(1.0)).max(0.0).powf(1.4);
+                        if g > v_prim {
+                            v_prim = g;
+                        }
+                        if gv > v_prim_valley {
+                            v_prim_valley = gv;
+                        }
+                    }
+                    let mut v_sec = 0.0f32;
+                    for &(p0, p1, p2, wv) in &sec_veins {
+                        let (d, vt) = quad_bezier_dist(qx, qy, p0, p1, p2);
+                        let vw = (wv * (1.0 - vt * 0.56) + 0.0026).max(1e-5);
+                        let g = (1.0 - (d / vw).min(1.0)).max(0.0).powf(1.85);
+                        if g > v_sec {
+                            v_sec = g;
+                        }
+                    }
+
+                    // 3-tier crisp high-frequency quilted bullate & rugose reticulate cell pockets + hispid hair grain
+                    let n1 = tile_fbm(px, py, 16, 16, 3, 211);
+                    let n2 = tile_fbm(px + 0.23, py + 0.37, 32, 32, 3, 229);
+                    let n3 = tile_fbm(px + 0.41, py + 0.13, 60, 60, 2, 239);
+                    let hispid = tile_noise(px, py, 96, 96, 241) * 0.55 + tile_noise(px, py, 168, 168, 257) * 0.45;
+
+                    let r1 = (n1 - 0.5).abs() * 2.0;
+                    let r2 = (n2 - 0.5).abs() * 2.0;
+                    let r3 = (n3 - 0.5).abs() * 2.0;
+                    let retic1 = 1.0 - smooth(r1 / 0.155);
+                    let retic2 = 1.0 - smooth(r2 / 0.165);
+                    let retic3 = 1.0 - smooth(r3 / 0.180);
+                    let retic = (retic1 * 0.62 + retic2 * 0.48 + retic3 * 0.30).min(1.0) * (1.0 - v_prim * 0.85);
+
+                    let pocket1 = smooth(r1 / 0.34).max(0.0).powf(0.62);
+                    let pocket2 = smooth(r2 / 0.38).max(0.0).powf(0.68);
+                    let pocket3 = smooth(r3 / 0.42).max(0.0).powf(0.74);
+                    let bullate = (pocket1 * 0.46 + pocket2 * 0.34 + pocket3 * 0.20)
+                        * (1.0 - v_prim * 0.92)
+                        * (1.0 - v_sec * 0.70);
+
+                    // Lifted crisp sunlit olive-green foliage ([0.16, 0.34, 0.08] -> [0.28, 0.48, 0.13])
+                    let fold = if dx >= 0.0 { 1.035 } else { 0.965 };
+                    let mut col = scale3(
+                        lerp3(
+                            [0.160, 0.340, 0.080],
+                            [0.280, 0.480, 0.130],
+                            (bullate * 0.56 + t * 0.24 + hispid * 0.20).clamp(0.0, 1.0),
+                        ),
+                        fold,
+                    );
+                    // Deep crevice AO + lifted sunlit quilted blisters + crisp sage-olive reticulated venation
+                    col = scale3(col, 0.89 + bullate * 0.18 - retic * 0.09);
+                    col = lerp3(
+                        col,
+                        [0.40, 0.53, 0.22],
+                        (v_prim * 0.64 + v_sec * 0.46 + retic * 0.26).min(1.0),
+                    );
+
+                    // Subtle tiny organic brown sun-blemish specks & aged weathered tooth tips
+                    let speck_raw = tile_noise(px, py, 28, 28, 277) * 0.55 + tile_noise(px, py, 56, 56, 281) * 0.45;
+                    let speck_cluster = smooth((tile_fbm(px + 0.17, py + 0.29, 7, 7, 3, 283) - 0.52) / 0.24);
+                    let sun_spot = smooth((speck_raw - 0.75) / 0.08)
+                        * speck_cluster
+                        * smooth((0.90 - v) / 0.16)
+                        * (1.0 - v_prim * 0.80);
+                    let speck_halo = smooth((speck_raw - 0.68) / 0.10) * speck_cluster * (1.0 - sun_spot) * 0.35;
+                    let edge_wear_n = tile_fbm(px, py, 7, 7, 3, 293);
+                    let aged_tip = (smooth((v - 0.84) / 0.16)
+                        * saw.max(0.0).powf(1.35)
+                        * smooth((edge_wear_n - 0.44) / 0.24)
+                        + smooth((py - 0.895) / 0.060) * smooth((edge_wear_n - 0.42) / 0.24) * 0.72)
+                        .clamp(0.0, 1.0);
+                    col = lerp3(col, [0.35, 0.42, 0.13], speck_halo);
+                    col = lerp3(col, [0.31, 0.195, 0.082], (sun_spot * 0.68).clamp(0.0, 0.72));
+                    col = lerp3(col, [0.36, 0.250, 0.105], (aged_tip * 0.52).clamp(0.0, 0.58));
+
+                    // Subtle dusty silvery-olive hispid fuzz right on extreme rim
+                    let edge_fuzz = smooth((v - 0.78) / 0.22) * hispid;
+                    col = lerp3(col, [0.34, 0.46, 0.20], edge_fuzz * 0.20);
+
+                    // Crisp high-frequency quilted bullate & rugose reticulate vein relief for norm_str = 4.8
+                    let h = (0.40
+                        + (1.0 - v * v).max(0.0) * 0.10
+                        + bullate * 0.46
+                        - v_prim_valley * 0.15
+                        - v_prim * 0.30
+                        + mid_core * 0.07
+                        - v_sec * 0.23
+                        - retic * 0.22
+                        + (hispid - 0.5) * 0.08)
+                        .clamp(0.03, 0.99);
+                    // Varied raised-dome gloss vs matte vein furrows (roughness = 0.22..0.68)!
+                    let sheen_patch = tile_fbm(px + 0.11, py + 0.43, 8, 8, 3, 263);
+                    let furrow_r = (v_prim * 0.24 + v_sec * 0.20 + retic * 0.18).min(0.30);
+                    let r = (0.45
+                        - bullate * 0.22
+                        + furrow_r
+                        + (hispid - 0.5) * 0.09
+                        + (sheen_patch - 0.5) * 0.06
+                        + (sun_spot + aged_tip) * 0.14)
+                        .clamp(0.22, 0.68);
+                    let tr = (0.58 - v_prim * 0.26 - v_sec * 0.14 + bullate * 0.10 - sun_spot * 0.16).clamp(0.24, 0.72);
+                    c.blend_pixel(ix, iy, col, aa, h, r, tr);
                 }
             }
         }
@@ -808,30 +1469,83 @@ fn synth_leaf_card(style: &str, size: u32) -> ProceduralPbrSet {
             }
         }
         "meadow_grass" => {
-            // Mipmap-safe lush fan of 15 substantial arching Poaceae grass blades (zero floating alpha-confetti!)
-            bleed = [0.24, 0.46, 0.16];
+            // Mipmap-safe lush fan of 15 arching Poaceae grass blades with central keel, satin-translucent
+            // PBR leaf shading, and strict clean 0-alpha safety margin at py < 0.025 and py > 0.97!
+            bleed = [0.16, 0.34, 0.10];
+            norm_str = 2.0;
             for i in 0..15u32 {
                 let f = i as f32 / 14.0;
                 let bx = 0.20 + f * 0.60 + (hash1(i * 17 + 3) - 0.5) * 0.03;
-                let lean = (f - 0.5) * 0.78 + (hash1(i * 31 + 7) - 0.5) * 0.20;
-                let blen = 0.64 + hash1(i * 13 + 5) * 0.30;
-                // Wide mip-safe ribbons so grass tips never break into disconnected alpha dots at distance
-                let bwid = 0.032 + hash1(i * 23 + 11) * 0.016;
-                let shade = 0.80 + hash1(i * 41 + 2) * 0.30;
-                let c0 = scale3([0.16, 0.36, 0.13], shade);
-                let c1 = if i % 5 == 0 { scale3([0.48, 0.56, 0.22], shade) } else { scale3([0.34, 0.58, 0.20], shade) };
+                let lean = (f - 0.5) * 0.72 + (hash1(i * 31 + 7) - 0.5) * 0.18;
+                let blen = 0.60 + hash1(i * 13 + 5) * 0.28;
+                let bwid = 0.028 + hash1(i * 23 + 11) * 0.014;
+                let shade = 0.82 + hash1(i * 41 + 2) * 0.28;
+                let c0 = scale3([0.095, 0.245, 0.070], shade);
+                let c1 = if i % 5 == 0 {
+                    scale3([0.30, 0.42, 0.13], shade)
+                } else {
+                    scale3([0.19, 0.39, 0.11], shade)
+                };
                 let mut px0 = bx;
-                let mut py0 = 0.01;
-                for s in 1..=7 {
-                    let t = s as f32 / 7.0;
-                    let px1 = bx + lean * t * t * 0.46;
-                    let py1 = 0.01 + blen * t * (1.0 - 0.14 * lean.abs() * t);
-                    let w0 = bwid * (1.0 - (t - 0.12).max(0.0) * 0.72);
-                    let w1 = (bwid * (1.0 - t * 0.78)).max(0.008);
-                    let col = lerp3(c0, c1, t);
-                    c.stamp_twig(px0, py0, px1, py1, w0, w1, col);
+                let mut py0 = 0.032f32;
+                for s in 1..=9 {
+                    let t0 = (s - 1) as f32 / 9.0;
+                    let t1 = s as f32 / 9.0;
+                    let tm = (t0 + t1) * 0.5;
+                    let px1 = (bx + lean * t1 * t1 * 0.42).clamp(0.04, 0.96);
+                    let py1 = (0.032 + blen * t1 * (1.0 - 0.12 * lean.abs() * t1)).min(0.945);
+                    let w0 = bwid * (1.0 - (t0 - 0.10).max(0.0) * 0.76);
+                    let w1 = (bwid * (1.0 - t1 * 0.84)).max(0.006);
+                    let col_seg = lerp3(c0, c1, tm);
+
+                    let pad = w0.max(w1) * 1.5 + 0.008;
+                    let (x0, x1, y0, y1) = c.uv_bounds(
+                        px0.min(px1) - pad,
+                        px0.max(px1) + pad,
+                        py0.min(py1) - pad,
+                        py0.max(py1) + pad,
+                    );
+                    let bax = px1 - px0;
+                    let bay = py1 - py0;
+                    let denom = (bax * bax + bay * bay).max(1e-6);
+                    for iy in y0..=y1 {
+                        for ix in x0..=x1 {
+                            let (px, py) = c.px_to_uv(ix, iy);
+                            if py <= 0.022 || py >= 0.970 {
+                                continue;
+                            }
+                            let h_seg = (((px - px0) * bax + (py - py0) * bay) / denom).clamp(0.0, 1.0);
+                            let ddx = px - (px0 + bax * h_seg);
+                            let ddy = py - (py0 + bay * h_seg);
+                            let d = (ddx * ddx + ddy * ddy).max(0.0).sqrt();
+                            let w = (w0 + (w1 - w0) * h_seg).max(1e-5);
+                            if d < w * 1.30 {
+                                let aa = smooth((w * 1.24 - d) / (w * 0.48).max(0.002));
+                                let v_rib = (1.0 - (d / w).min(1.0)).max(0.0);
+                                let keel = v_rib.max(0.0).powf(2.2);
+                                let stria = ((d / w * 10.0 * PI).cos().abs()).max(0.0).powf(2.0) * 0.12;
+                                let mut c_px = scale3(col_seg, 0.86 + 0.22 * v_rib + stria);
+                                c_px = lerp3(c_px, [0.34, 0.48, 0.17], keel * 0.26);
+                                let h = (0.48 + v_rib * 0.22 + keel * 0.12).clamp(0.0, 1.0);
+                                let r = (0.44 - v_rib * 0.08).clamp(0.32, 0.50);
+                                let tr = (0.62 + tm * 0.16 - keel * 0.14).clamp(0.42, 0.82);
+                                c.blend_pixel(ix, iy, c_px, aa, h, r, tr);
+                            }
+                        }
+                    }
                     px0 = px1;
                     py0 = py1;
+                }
+            }
+            // Enforce clean 0.025 UV (~12px) soft zero-alpha safety margin at top & bottom so GL_REPEAT never bleeds!
+            for iy in 0..c.h {
+                let (_, py) = c.px_to_uv(0, iy);
+                let guard = smooth((py - 0.022) / 0.018) * smooth((0.970 - py) / 0.018);
+                if guard < 0.999 {
+                    let row = iy * c.w;
+                    for ix in 0..c.w {
+                        c.alpha[row + ix] *= guard;
+                    }
                 }
             }
         }
@@ -898,62 +1612,231 @@ fn synth_leaf_card(style: &str, size: u32) -> ProceduralPbrSet {
             }
         }
         "monstera_fenestrated" => {
-            // Iconic Monstera deliciosa glossy heart leaf with authentic deep lateral splits AND inner oval perforations!
-            bleed = [0.12, 0.36, 0.14];
-            norm_str = 2.4;
-            c.stamp_twig(0.50, 0.01, 0.50, 0.20, 0.022, 0.016, [0.16, 0.38, 0.15]);
+            // Photorealistic mature Monstera deliciosa lush glossy heart-ovate blade (Round 5 Hero PBR):
+            // Sculpted normal map corrugation (norm_str = 5.0 deep arched lateral ribs + puffy convex lobe
+            // cushions) with ultra-glossy waxy cuticle (roughness = 0.06..0.14 on raised lamina cushions vs
+            // 0.24..0.34 in recessed veins) so bright sky HDRI reflections gleam across every pleated lobe,
+            // and lush sunlit deep tropical emerald ([0.08, 0.26, 0.05] -> [0.16, 0.36, 0.08])!
+            bleed = [0.11, 0.30, 0.065];
+            norm_str = 5.0;
+            // Curved thick cylindrical green petiole meeting the smooth U-shaped cordate sinus hub
+            c.stamp_curved_twig(
+                (0.486, 0.030),
+                (0.495, 0.132),
+                (0.500, 0.245),
+                0.024,
+                0.017,
+                [0.10, 0.27, 0.06],
+                [0.16, 0.36, 0.085],
+                7,
+            );
+
+            // Curved primary lateral veins bisecting each broad rounded lobe cleanly (NEVER crossing a split or hole!)
+            let right_veins: [((f32, f32), (f32, f32), (f32, f32)); 4] = [
+                ((0.00, 0.245), (0.14, 0.192), (0.33, 0.245)),
+                ((0.00, 0.402), (0.20, 0.440), (0.42, 0.515)),
+                ((0.00, 0.588), (0.19, 0.628), (0.38, 0.712)),
+                ((0.00, 0.755), (0.12, 0.802), (0.24, 0.880)),
+            ];
+            let left_veins: [((f32, f32), (f32, f32), (f32, f32)); 4] = [
+                ((0.00, 0.240), (0.14, 0.178), (0.32, 0.218)),
+                ((0.00, 0.358), (0.20, 0.392), (0.42, 0.465)),
+                ((0.00, 0.542), (0.20, 0.584), (0.39, 0.668)),
+                ((0.00, 0.715), (0.13, 0.768), (0.26, 0.855)),
+            ];
+
+            // Asymmetrically staggered organic teardrop/ovoid fenestration splits (zero sterile geometric mirror!)
+            let right_splits: [((f32, f32), (f32, f32), (f32, f32), f32, f32); 3] = [
+                ((0.185, 0.330), (0.31, 0.354), (0.49, 0.402), 0.026, 0.021),
+                ((0.198, 0.526), (0.32, 0.558), (0.48, 0.620), 0.028, 0.023),
+                ((0.162, 0.706), (0.27, 0.745), (0.43, 0.812), 0.021, 0.018),
+            ];
+            let left_splits: [((f32, f32), (f32, f32), (f32, f32), f32, f32); 3] = [
+                ((0.205, 0.292), (0.31, 0.312), (0.49, 0.355), 0.023, 0.019),
+                ((0.178, 0.486), (0.30, 0.518), (0.48, 0.578), 0.027, 0.023),
+                ((0.176, 0.668), (0.28, 0.706), (0.43, 0.774), 0.024, 0.020),
+            ];
+
+            // Asymmetric plump rotated ovoid inner perforations (3 on right, 2 on left — living specimen variety!)
+            let right_holes: [(f32, f32, f32, f32, f32); 3] = [
+                (0.092, 0.316, 0.036, 0.021, 0.17),
+                (0.096, 0.502, 0.039, 0.022, 0.27),
+                (0.084, 0.678, 0.025, 0.014, 0.36),
+            ];
+            let left_holes: [(f32, f32, f32, f32, f32); 2] = [
+                (0.095, 0.278, 0.038, 0.020, 0.13),
+                (0.088, 0.462, 0.033, 0.022, 0.24),
+            ];
+
             for iy in 0..c.h {
                 for ix in 0..c.w {
                     let (px, py) = c.px_to_uv(ix, iy);
-                    let dx = px - 0.50;
-                    let dy = py - 0.22;
-                    if dy < -0.14 || dy > 0.76 {
+                    if py < 0.075 || py > 0.962 {
                         continue;
                     }
-                    let t = ((dy + 0.12) / 0.86).clamp(0.0, 1.0);
-                    let basal = if dy < 0.04 { smooth((dx.abs() - 0.02) / 0.06) * smooth((dy + 0.12) / 0.10) } else { 1.0 };
-                    let half_w = 0.44 * (t * PI).sin().powf(0.52) * (1.22 - 0.42 * t);
-                    let v = dx.abs() / half_w.max(0.005);
-                    let mut aa = smooth((1.02 - v) / 0.04) * smooth((0.74 - dy) / 0.04) * basal;
+                    let spine_x = 0.50
+                        + 0.011 * (((py - 0.20) / 0.74).clamp(0.0, 1.0) * PI).sin()
+                        - 0.004 * smooth((py - 0.65) / 0.30);
+                    let dx = px - spine_x;
+                    let adx = dx.abs();
+                    let t = ((py - 0.105) / 0.835).clamp(0.0, 1.0);
+
+                    // Broad, rounded, subtly asymmetric heart-ovate silhouette (ZERO sterile CAD symmetry!)
+                    let side_asym = if dx >= 0.0 { 1.018 } else { 0.978 };
+                    let margin_wob = (tile_fbm(px, py, 5, 5, 2, 907) - 0.5) * 0.016;
+                    let ey = (py - 0.535) / 0.405;
+                    let rx_local = (0.448 * side_asym * (1.0 - 0.08 * smooth((ey - 0.05) / 0.95)) + margin_wob).max(0.05);
+                    let nx = adx / rx_local;
+                    let er = (nx * nx + ey * ey).max(0.0).sqrt();
+                    let mut sd = (1.0 - er) * 0.415;
+
+                    // Plush rounded lower cordate auricle lobes flanking the basal petiole sinus
+                    let aur_y = if dx >= 0.0 { 0.258 } else { 0.250 };
+                    let d_aur = ((adx - 0.195).powi(2) + (py - aur_y).powi(2)).max(0.0).sqrt();
+                    let sd_aur = 0.155 - d_aur;
+                    sd = -smin(-sd, -sd_aur, 0.055);
+                    if sd < -0.030 {
+                        continue;
+                    }
+
+                    // Smooth U-shaped cordate basal sinus curving up to petiole hub at (0.0, 0.238)
+                    let (d_sin, t_sin) = quad_bezier_dist(adx, py, (0.0, 0.02), (0.0, 0.11), (0.0, 0.190));
+                    let r_sin = 0.078 - 0.032 * t_sin;
+                    let sd_sin = r_sin - d_sin;
+                    sd = smin(sd, -sd_sin, 0.034);
+
+                    // Subtle organic fenestration wobble so split & hole outlines feel naturally grown
+                    let fen_wob = (tile_fbm(px, py, 8, 8, 2, 919) - 0.5) * 0.008;
+                    let splits = if dx >= 0.0 { &right_splits } else { &left_splits };
+                    for &(p0, p1, p2, r_in, r_out) in splits {
+                        let (d_seg, st) = quad_bezier_dist(adx, py, p0, p1, p2);
+                        let belly = 1.0 + 0.34 * (-((st - 0.12) / 0.22).powi(2)).exp();
+                        let r_here = (r_in + (r_out - r_in) * smooth((st - 0.35) / 0.55)) * belly + fen_wob;
+                        let sd_split = r_here - d_seg;
+                        sd = smin(sd, -sd_split, 0.032);
+                    }
+
+                    let holes: &[(f32, f32, f32, f32, f32)] = if dx >= 0.0 { &right_holes } else { &left_holes };
+                    for &(hx, hy, rx, ry, tilt) in holes {
+                        let ct = tilt.cos();
+                        let st = tilt.sin();
+                        let lx = adx - hx;
+                        let ly = py - hy;
+                        let ex = (lx * ct + ly * st) / rx.max(1e-5);
+                        let ey_h = (-lx * st + ly * ct) / ry.max(1e-5);
+                        let e_dist = (ex * ex + ey_h * ey_h).max(0.0).sqrt();
+                        let sd_hole = (1.0 - e_dist) * ry + fen_wob * 0.5;
+                        sd = smin(sd, -sd_hole, 0.010);
+                    }
+
+                    let aa = smooth((sd + 0.004) / 0.009);
                     if aa <= 0.01 {
                         continue;
                     }
-                    // Organic asymmetrical curved Monstera fenestrations (not parallel venetian-blind slits!)
-                    let adx = dx.abs();
-                    let side_off = if dx >= 0.0 { 0.045 } else { -0.025 };
-                    let curve_y = adx * 0.32 + adx * adx * 0.68;
-                    for &(sy, sw, start_x) in &[(0.14f32, 0.028f32, 0.14f32), (0.33, 0.032, 0.12), (0.52, 0.026, 0.15)] {
-                        let slit_y = sy + side_off + curve_y;
-                        let sd = (dy - slit_y).abs();
-                        if adx > start_x {
-                            let rounded = smooth((adx - start_x) / 0.04);
-                            let cut = smooth((sd - sw * rounded) / 0.015);
-                            aa *= cut;
+
+                    // Sculpted deep arched lateral ribs + puffy convex lobe cushions (norm_str = 5.0)!
+                    let mid_d = if py >= 0.24 {
+                        adx
+                    } else {
+                        (adx * adx + (py - 0.24).powi(2)).max(0.0).sqrt()
+                    };
+                    let mid_w = (0.020 * (1.0 - t * 0.58) + 0.0045).max(1e-5);
+                    let mid_valley = (1.0 - (mid_d / (mid_w * 2.5).max(1e-5)).min(1.0)).max(0.0).powf(1.40);
+                    let mid_groove = (1.0 - (mid_d / mid_w).min(1.0)).max(0.0).powf(1.9);
+                    let mid_core = (1.0 - (mid_d / (mid_w * 0.42).max(1e-5)).min(1.0)).max(0.0).powf(1.6);
+
+                    let veins = if dx >= 0.0 { &right_veins } else { &left_veins };
+                    let mut min_v_dist = 1.0f32;
+                    let mut lat_valley = 0.0f32;
+                    let mut lat_groove = 0.0f32;
+                    let mut lat_core = 0.0f32;
+                    for &(p0, p1, p2) in veins {
+                        let (d_v, vt) = quad_bezier_dist(adx, py, p0, p1, p2);
+                        if d_v < min_v_dist {
+                            min_v_dist = d_v;
+                        }
+                        let vw = (0.0170 * (1.0 - vt * 0.52) + 0.0036).max(1e-5);
+                        let gv = (1.0 - (d_v / (vw * 2.6).max(1e-5)).min(1.0)).max(0.0).powf(1.38);
+                        if gv > lat_valley {
+                            lat_valley = gv;
+                        }
+                        let g = (1.0 - (d_v / vw).min(1.0)).max(0.0).powf(1.85);
+                        if g > lat_groove {
+                            lat_groove = g;
+                        }
+                        let gc = (1.0 - (d_v / (vw * 0.42).max(1e-5)).min(1.0)).max(0.0).powf(1.6);
+                        if gc > lat_core {
+                            lat_core = gc;
                         }
                     }
-                    // Asymmetrical inner oval Swiss-cheese perforations
-                    let holes = if dx >= 0.0 {
-                        [(0.11f32, 0.25f32, 0.028f32, 0.046f32), (0.12, 0.45, 0.025, 0.040)]
-                    } else {
-                        [(0.105, 0.20, 0.026, 0.042), (0.115, 0.39, 0.028, 0.044)]
-                    };
-                    for &(hx, hy, rx, ry) in &holes {
-                        let hd = (((adx - hx) / rx).powi(2) + ((dy - hy) / ry).powi(2)).sqrt();
-                        aa *= smooth((hd - 0.92) / 0.20);
-                    }
-                    if aa <= 0.01 {
-                        continue;
-                    }
-                    let midrib = (1.0 - (adx / 0.020).min(1.0)).powf(2.0);
-                    let rib = ((dy - adx * 0.42) * 6.25).fract();
-                    let lat_rib = (1.0 - smooth(((rib - 0.5).abs() * 2.0) / 0.14)) * 0.42;
-                    let tot_v = (midrib + lat_rib).min(1.0);
-                    let col = lerp3(
-                        lerp3([0.08, 0.28, 0.12], [0.18, 0.46, 0.18], t * 0.55 + (1.0 - v) * 0.45),
-                        [0.34, 0.58, 0.24],
-                        tot_v * 0.48,
-                    );
-                    c.blend_pixel(ix, iy, col, aa, 0.55 + tot_v * 0.22, 0.22, 0.45);
+
+                    // Puffy convex lobe cushions arching cleanly between every lateral rib & pleated margin!
+                    let edge_bevel = smooth(sd / 0.036).max(0.0).powf(0.58);
+                    let pillow_vein = smooth((min_v_dist - 0.007) / 0.056).max(0.0).powf(0.52);
+                    let pillow_mid = smooth((mid_d - 0.010) / 0.044).max(0.0).powf(0.60);
+                    let lobe_pillow = pillow_vein * pillow_mid * (0.38 + 0.62 * edge_bevel);
+
+                    let cuticle_macro = tile_fbm(px, py, 9, 9, 3, 941);
+                    let sub_blister = tile_fbm(px + 0.17, py + 0.31, 16, 16, 3, 961);
+                    let cuticle_micro = tile_noise(px, py, 56, 56, 953);
+                    let sec_wave = (adx * 26.0 - py * 10.0 + (cuticle_macro - 0.5) * 2.2).sin() * 0.5 + 0.5;
+                    let fine_net = (1.0 - smooth(((tile_fbm(px, py, 24, 24, 3, 967) - 0.5).abs() * 2.0) / 0.13)) * 0.16;
+
+                    // Lush sunlit deep tropical emerald ([0.08, 0.26, 0.05] -> [0.16, 0.36, 0.08]) — NEVER dark mud green!
+                    let fold = if dx >= 0.0 { 1.028 } else { 0.972 };
+                    let tone_t = (cuticle_macro * 0.40 + t * 0.22 + lobe_pillow * 0.26 + edge_bevel * 0.12).clamp(0.0, 1.0);
+                    let mut col = scale3(lerp3([0.080, 0.260, 0.050], [0.160, 0.360, 0.080], tone_t), fold);
+                    // Clean emerald valley shading + cohesive subtly lighter vascular ribs
+                    col = scale3(col, 1.0 - lat_valley * 0.06 - mid_valley * 0.08 + lobe_pillow * 0.07);
+                    let vein_mask = (mid_core * 0.60 + lat_core * 0.32).clamp(0.0, 1.0);
+                    let vein_col = [
+                        (col[0] * 1.18 + 0.014 * mid_core).clamp(0.0, 1.0),
+                        (col[1] * 1.16 + 0.018 * mid_core).clamp(0.0, 1.0),
+                        (col[2] * 1.12 + 0.008 * mid_core).clamp(0.0, 1.0),
+                    ];
+                    col = lerp3(col, vein_col, vein_mask);
+
+                    // Faint restrained organic edge/tip wear on tiny living-specimen margin sections
+                    let wear_n = tile_fbm(px + 0.23, py + 0.41, 8, 8, 3, 983);
+                    let margin_wear = smooth((0.013 - sd) / 0.011) * smooth((wear_n - 0.65) / 0.16);
+                    let apex_wear = smooth((py - 0.885) / 0.070) * smooth((wear_n - 0.60) / 0.18);
+                    let edge_wear = (margin_wear * 0.46 + apex_wear * 0.42).clamp(0.0, 0.38);
+                    col = lerp3(col, [0.24, 0.195, 0.078], edge_wear * 0.50);
+
+                    // Sculpted high-relief corrugation for norm_str = 5.0 (gleaming sky HDRI reflections across pleated lobes!)
+                    let h = (0.36
+                        + edge_bevel * 0.15
+                        + lobe_pillow * 0.44
+                        + sec_wave * lobe_pillow * 0.075
+                        + (sub_blister - 0.5) * 0.060 * lobe_pillow
+                        - lat_valley * 0.17
+                        - lat_groove * 0.26
+                        - mid_valley * 0.18
+                        - mid_groove * 0.28
+                        + mid_core * 0.09
+                        + lat_core * 0.04
+                        - fine_net * 0.032
+                        + (cuticle_micro - 0.5) * 0.015)
+                        .clamp(0.02, 0.99);
+
+                    // Ultra-glossy waxy cuticle roughness:
+                    // 0.06..0.14 on raised convex lamina cushions vs 0.24..0.34 in recessed veins!
+                    let dust_patch = smooth((tile_fbm(px, py, 12, 12, 3, 977) - 0.58) / 0.22);
+                    let spot_raw = tile_fbm(px + 0.37, py + 0.19, 18, 18, 2, 991);
+                    let water_ring = (1.0 - smooth((spot_raw - 0.64).abs() / 0.045))
+                        * smooth((tile_noise(px, py, 10, 10, 997) - 0.50) / 0.26);
+                    let groove_mask = (lat_groove * 0.94 + mid_groove + lat_valley * 0.20 + mid_valley * 0.24).clamp(0.0, 1.0);
+                    let pillow_r = (0.088
+                        - lobe_pillow * 0.026
+                        + dust_patch * 0.032
+                        + water_ring * 0.026
+                        + (cuticle_micro - 0.5) * 0.016)
+                        .clamp(0.06, 0.14);
+                    let groove_r = (0.285 + (cuticle_micro - 0.5) * 0.036 + dust_patch * 0.030).clamp(0.24, 0.34);
+                    let r = (pillow_r + (groove_r - pillow_r) * groove_mask + edge_wear * 0.12).clamp(0.06, 0.34);
+                    let tr = (0.46 + lobe_pillow * 0.09 - mid_groove * 0.24 - lat_groove * 0.12 - edge_wear * 0.10)
+                        .clamp(0.18, 0.58);
+                    c.blend_pixel(ix, iy, col, aa, h, r, tr);
                 }
             }
         }
@@ -996,19 +1879,51 @@ fn synth_leaf_card(style: &str, size: u32) -> ProceduralPbrSet {
             }
         }
         "tomato_pinnate" => {
-            // Aromatic deeply-cleft serrated Solanum tomato compound leaf sprig
-            bleed = [0.18, 0.40, 0.14];
-            c.stamp_twig(0.50, 0.03, 0.50, 0.88, 0.016, 0.006, [0.22, 0.42, 0.15]);
-            let leaflets = [
-                (0.49, 0.18, PI * 0.5 - 1.15, 0.30, 0.17), (0.51, 0.20, PI * 0.5 + 1.15, 0.30, 0.17),
-                (0.49, 0.36, PI * 0.5 - 1.05, 0.24, 0.13), (0.51, 0.38, PI * 0.5 + 1.05, 0.24, 0.13),
-                (0.49, 0.54, PI * 0.5 - 0.92, 0.32, 0.18), (0.51, 0.56, PI * 0.5 + 0.92, 0.32, 0.18),
-                (0.49, 0.72, PI * 0.5 - 0.62, 0.22, 0.13), (0.51, 0.74, PI * 0.5 + 0.62, 0.22, 0.13),
-                (0.50, 0.74, PI * 0.5, 0.26, 0.16),
+            // Authentic crinkled deeply-incised olive-green interrupted-pinnate Solanum tomato frond (Round 5 Hero PBR):
+            // Crisp high-frequency quilted bullate & rugose reticulate vein relief (norm_str = 4.8), lifted crisp sunlit
+            // olive-green foliage ([0.16, 0.34, 0.08] -> [0.28, 0.48, 0.13]), varied raised-dome gloss vs matte vein
+            // furrows (roughness = 0.22..0.68)!
+            bleed = [0.21, 0.40, 0.10];
+            norm_str = 4.8;
+            // Slightly curving fuzzy glandular olive-green rachis with subtle basal anthocyanin tint
+            c.stamp_curved_twig(
+                (0.50, 0.032),
+                (0.494, 0.38),
+                (0.502, 0.72),
+                0.016,
+                0.006,
+                [0.24, 0.28, 0.15],
+                [0.27, 0.45, 0.13],
+                8,
+            );
+            // Tiny intercalary (foliolule) leaflet pairs nestled between the major pairs — signature tomato botany!
+            let intercalary: [(f32, f32, f32, f32, f32, f32, f32, u32); 4] = [
+                (0.494, 0.34, PI * 0.5 + 1.24, 0.05, 0.115, 0.072, 0.92, 71),
+                (0.502, 0.36, PI * 0.5 - 1.22, -0.05, 0.115, 0.072, 0.94, 73),
+                (0.496, 0.59, PI * 0.5 + 1.12, 0.04, 0.105, 0.066, 0.97, 79),
+                (0.504, 0.61, PI * 0.5 - 1.10, -0.04, 0.105, 0.066, 0.98, 83),
             ];
-            for (i, &(cx, cy, ang, l, w)) in leaflets.iter().enumerate() {
-                let d = 0.85 + (i as f32 / leaflets.len() as f32) * 0.22;
-                c.stamp_leaf(cx, cy, ang, l, w, 4.0, 12.0, 0.64, scale3([0.14, 0.34, 0.12], d), scale3([0.26, 0.48, 0.17], d), 0.58, 0.9);
+            for &(cx, cy, ang, curv, l, w, sh, sd) in &intercalary {
+                c.stamp_tomato_leaflet(cx, cy, ang, curv, l, w, 2.0, 7.0, sh, sd);
+            }
+
+            // 3 opposite/sub-opposite pairs of large deeply-incised crinkled leaflets + 1 large 3-lobed terminal leaflet
+            let major_leaflets: [(f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, u32); 7] = [
+                // Lower major pair
+                (0.494, 0.20, 0.455, 0.21, PI * 0.5 + 1.16, 0.07, 0.34, 0.21, 3.5, 0.90, 101),
+                (0.504, 0.22, 0.542, 0.23, PI * 0.5 - 1.14, -0.07, 0.34, 0.21, 3.5, 0.92, 103),
+                // Middle major pair (widest lush incised leaflets)
+                (0.494, 0.47, 0.456, 0.48, PI * 0.5 + 1.02, 0.06, 0.37, 0.22, 4.0, 0.96, 107),
+                (0.504, 0.49, 0.542, 0.50, PI * 0.5 - 1.00, -0.06, 0.37, 0.22, 4.0, 0.98, 109),
+                // Upper major pair
+                (0.496, 0.69, 0.466, 0.70, PI * 0.5 + 0.76, 0.05, 0.27, 0.165, 3.0, 1.01, 113),
+                (0.504, 0.70, 0.534, 0.71, PI * 0.5 - 0.76, -0.05, 0.27, 0.165, 3.0, 1.03, 127),
+                // Large deeply-lobed terminal leaflet
+                (0.502, 0.71, 0.502, 0.725, PI * 0.5 - 0.02, 0.03, 0.235, 0.195, 3.0, 1.05, 131),
+            ];
+            for &(rx, ry, lx, ly, ang, curv, l, w, lobes, sh, sd) in &major_leaflets {
+                c.stamp_twig(rx, ry, lx, ly, 0.008, 0.006, [0.26, 0.44, 0.13]);
+                c.stamp_tomato_leaflet(lx, ly, ang, curv, l, w, lobes, 12.0, sh, sd);
             }
         }
         "pumpkin_lobed" => {
@@ -1164,27 +2079,38 @@ fn synth_leaf_card(style: &str, size: u32) -> ProceduralPbrSet {
             }
         }
         "orchid_strap" => {
-            // Smooth, thick, glossy, rounded oval Phalaenopsis moth orchid basal strap leaf (zero serration!)
-            bleed = [0.14, 0.38, 0.16];
-            norm_str = 1.6;
+            // Smooth, thick, glossy waxy Phalaenopsis moth orchid basal strap leaf with central folded keel,
+            // fine parallel monocot striations, and strict zero-alpha safety margin at py < 0.032 and py > 0.968!
+            bleed = [0.10, 0.30, 0.10];
+            norm_str = 1.8;
             for iy in 0..c.h {
                 for ix in 0..c.w {
                     let (px, py) = c.px_to_uv(ix, iy);
-                    let dx = px - 0.50;
-                    let t = ((py - 0.04) / 0.90).clamp(0.0, 1.0);
-                    if py < 0.04 || py > 0.95 {
+                    if py <= 0.032 || py >= 0.968 {
                         continue;
                     }
-                    let half_w = 0.34 * (t * PI).sin().powf(0.42) * (0.78 + 0.32 * t);
-                    let v = dx.abs() / half_w.max(0.004);
-                    let aa = smooth((1.02 - v) / 0.06) * smooth((py - 0.04) / 0.04) * smooth((0.95 - py) / 0.04);
+                    let dx = px - 0.50;
+                    let t = ((py - 0.042) / 0.916).clamp(0.0, 1.0);
+                    let half_w = (0.34 * (t * PI).sin().max(0.0).powf(0.42) * (0.78 + 0.30 * t)).max(0.004);
+                    let v = dx.abs() / half_w;
+                    let aa = smooth((1.02 - v) / 0.06)
+                        * smooth((py - 0.032) / 0.032)
+                        * smooth((0.968 - py) / 0.032);
                     if aa <= 0.01 {
                         continue;
                     }
-                    let crease = (1.0 - (dx.abs() / 0.026).min(1.0)).powf(2.0);
-                    let base = lerp3([0.10, 0.32, 0.13], [0.22, 0.48, 0.19], t * 0.55 + (1.0 - v * v) * 0.45);
-                    let col = lerp3(base, [0.34, 0.56, 0.24], crease * 0.32);
-                    c.blend_pixel(ix, iy, col, aa, 0.55 - crease * 0.14 + (1.0 - v * v) * 0.12, 0.22, 0.36);
+                    let crease = (1.0 - (dx.abs() / 0.028).min(1.0)).max(0.0).powf(2.0);
+                    let para = ((dx * 92.0).cos().abs()).max(0.0).powf(3.0) * 0.12 * (1.0 - v * 0.5);
+                    let wax_n = tile_fbm(px, py, 12, 12, 3, 619);
+                    let fold = if dx >= 0.0 { 1.04 } else { 0.96 };
+                    let base = scale3(
+                        lerp3([0.075, 0.250, 0.085], [0.165, 0.390, 0.135], (t * 0.50 + (1.0 - v * v).max(0.0) * 0.35 + wax_n * 0.15).clamp(0.0, 1.0)),
+                        fold,
+                    );
+                    let col = lerp3(base, [0.24, 0.46, 0.17], (crease * 0.32 + para * 0.40).min(1.0));
+                    let h = (0.55 - crease * 0.16 + (1.0 - v * v).max(0.0) * 0.14 + para * 0.04).clamp(0.0, 1.0);
+                    let r = (0.20 + crease * 0.05 + (wax_n - 0.5) * 0.04).clamp(0.18, 0.28);
+                    c.blend_pixel(ix, iy, col, aa, h, r, 0.34 - crease * 0.10);
                 }
             }
         }
@@ -1246,29 +2172,42 @@ fn synth_leaf_card(style: &str, size: u32) -> ProceduralPbrSet {
             }
         }
         "rose_foliage" => {
-            // Pinnate thorny rose branch carrying 21 sharply serrated glossy leaflets with bronze-crimson tip tint
-            bleed = [0.16, 0.38, 0.14];
-            c.stamp_twig(0.50, 0.02, 0.50, 0.86, 0.015, 0.006, [0.26, 0.34, 0.16]);
-            let shoots = [
-                (0.50f32, 0.14f32, 0.50f32, 0.88f32, 4usize),
-                (0.50, 0.24, 0.22, 0.62, 3),
-                (0.50, 0.28, 0.78, 0.66, 3),
+            // Authentic 5-leaflet imparipinnate Hybrid Tea Rose compound leaf (Round 5 Hero PBR):
+            // Crisp glossy dark-emerald leaflets ([0.10, 0.28, 0.06] -> [0.20, 0.42, 0.11]) with sharp serrated
+            // teeth, subtle burgundy tooth tips, deep recessed pinnate + reticulate veins (norm_str = 4.0), and
+            // crisp glossy waxy cuticle roughness (0.08..0.20)!
+            bleed = [0.14, 0.34, 0.08];
+            norm_str = 4.0;
+            // Central reddish-olive woody rose rachis from base petiole up to terminal leaflet
+            c.stamp_curved_twig(
+                (0.50, 0.032),
+                (0.496, 0.32),
+                (0.500, 0.585),
+                0.014,
+                0.007,
+                [0.36, 0.18, 0.12],
+                [0.26, 0.30, 0.11],
+                7,
+            );
+            // Classic winged Rosa adnate basal stipules flanking the lower petiole
+            c.stamp_leaf(0.495, 0.048, PI * 0.5 + 0.42, 0.115, 0.036, 0.0, 8.0, 0.60, [0.22, 0.32, 0.10], [0.38, 0.14, 0.11], 0.14, 0.8);
+            c.stamp_leaf(0.505, 0.048, PI * 0.5 - 0.42, 0.115, 0.036, 0.0, 8.0, 0.60, [0.22, 0.32, 0.10], [0.38, 0.14, 0.11], 0.14, 0.8);
+
+            // 5 imparipinnate leaflets: lower lateral pair + upper lateral pair + large apical terminal leaflet
+            let rose_leaflets: [(f32, f32, f32, f32, f32, f32, f32, f32, f32, u32); 5] = [
+                // Lower opposite lateral pair
+                (0.496, 0.27, 0.455, 0.28, PI * 0.5 + 1.18, 0.06, 0.345, 0.225, 0.93, 211),
+                (0.504, 0.28, 0.545, 0.29, PI * 0.5 - 1.18, -0.06, 0.345, 0.225, 0.95, 223),
+                // Upper opposite lateral pair
+                (0.496, 0.49, 0.456, 0.50, PI * 0.5 + 1.00, 0.05, 0.370, 0.242, 0.98, 227),
+                (0.504, 0.50, 0.544, 0.51, PI * 0.5 - 1.00, -0.05, 0.370, 0.242, 1.00, 229),
+                // Large terminal apical leaflet (tips cleanly at py ≈ 0.950)
+                (0.500, 0.57, 0.500, 0.578, PI * 0.5 + 0.02, -0.03, 0.372, 0.258, 1.04, 233),
             ];
-            for (si, &(ax, ay, bx, by, np)) in shoots.iter().enumerate() {
-                c.stamp_twig(ax, ay, bx, by, 0.010, 0.004, [0.28, 0.36, 0.16]);
-                let r_ang = (by - ay).atan2(bx - ax);
-                for k in 0..np {
-                    let t = (k as f32 + 0.5) / np as f32;
-                    let lx = ax + (bx - ax) * t;
-                    let ly = ay + (by - ay) * t;
-                    for side in [-1.0f32, 1.0] {
-                        let seed = (si * 41 + k * 11 + if side > 0.0 { 1 } else { 2 }) as u32;
-                        let d = 0.80 + hash1(seed) * 0.28;
-                        let sz = 0.16 + hash1(seed + 3) * 0.05;
-                        c.stamp_leaf(lx, ly, r_ang - side * 0.92, sz, sz * 0.62, 0.0, 14.0, 0.62, scale3([0.11, 0.32, 0.12], d), scale3([0.28, 0.44, 0.16], d), 0.28, 0.9);
-                    }
-                }
-                c.stamp_leaf(bx, by, r_ang, 0.18, 0.11, 0.0, 14.0, 0.62, [0.14, 0.34, 0.13], [0.34, 0.44, 0.18], 0.28, 0.9);
+            for &(rx, ry, lx, ly, ang, curv, len, wid, sh, sd) in &rose_leaflets {
+                // Short reddish-olive rose petiolule
+                c.stamp_twig(rx, ry, lx, ly, 0.008, 0.0055, [0.36, 0.21, 0.13]);
+                c.stamp_rose_leaflet(lx, ly, ang, curv, len, wid, 16.0, sh, sd);
             }
         }
         "ivy_heart" => {
