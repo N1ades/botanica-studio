@@ -112,6 +112,32 @@ pub fn save_binary_mesh(mesh: &TreeMesh, path: &Path) -> Result<(), String> {
     std::fs::write(path, &buf).map_err(|e| format!("Failed writing {}: {e}", path.display()))
 }
 
+/// Relocate cached texture paths when the workspace or `sample_cache` directory is moved/renamed.
+fn relocate_cached_texture(raw: Option<String>, mesh_path: &Path) -> Option<String> {
+    let s = raw?;
+    if s.is_empty() || s.starts_with("proc://") || Path::new(&s).is_file() {
+        return Some(s);
+    }
+    let cache_dir = mesh_path.parent().unwrap_or_else(|| Path::new("."));
+    let lower = s.to_ascii_lowercase();
+    for marker in ["sample_cache\\", "sample_cache/"] {
+        if let Some(pos) = lower.find(marker) {
+            let tail = &s[pos + marker.len()..];
+            let cand = cache_dir.join(tail.replace('\\', "/"));
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().into_owned());
+            }
+        }
+    }
+    if let (Some(stem), Some(fname)) = (mesh_path.file_stem(), Path::new(&s).file_name()) {
+        let cand = cache_dir.join("raw_obj").join(stem).join(fname);
+        if cand.is_file() {
+            return Some(cand.to_string_lossy().into_owned());
+        }
+    }
+    Some(s)
+}
+
 /// Load a binary `.ntreemesh` file (typical speed: 0.1–0.6 ms!).
 pub fn load_binary_mesh(path: &Path) -> Result<TreeMesh, String> {
     let t0 = std::time::Instant::now();
@@ -170,10 +196,10 @@ pub fn load_binary_mesh(path: &Path) -> Result<TreeMesh, String> {
             *c = f32::from_le_bytes(data[cur..cur + 4].try_into().unwrap());
             cur += 4;
         }
-        let texture_diffuse = read_opt_str(&mut cur)?;
-        let texture_normal = read_opt_str(&mut cur)?;
-        let texture_roughness = read_opt_str(&mut cur)?;
-        let texture_translucency = read_opt_str(&mut cur)?;
+        let texture_diffuse = relocate_cached_texture(read_opt_str(&mut cur)?, path);
+        let texture_normal = relocate_cached_texture(read_opt_str(&mut cur)?, path);
+        let texture_roughness = relocate_cached_texture(read_opt_str(&mut cur)?, path);
+        let texture_translucency = relocate_cached_texture(read_opt_str(&mut cur)?, path);
 
         let vcount = read_u32(&mut cur)? as usize;
         let vbytes = vcount * std::mem::size_of::<Vertex>();

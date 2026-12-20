@@ -2919,7 +2919,7 @@ impl LiquidGlassRenderer {
                     let tn = self.submeshes[i].tex_normal.clone();
                     let tr = self.submeshes[i].tex_roughness.clone();
                     let tt = self.submeshes[i].tex_translucency.clone();
-                    let (hd, _) = match td {
+                    let (hd, has_d) = match td {
                         Some(ref p) => self.get_or_load_texture(gl, p, self.white_tex),
                         None => (self.white_tex, false),
                     };
@@ -2935,7 +2935,7 @@ impl LiquidGlassRenderer {
                         Some(ref p) => self.get_or_load_texture(gl, p, self.default_trans_tex),
                         None => (self.default_trans_tex, false),
                     };
-                    pbr_handles.push((hd, hn, has_n, hr, ht));
+                    pbr_handles.push((hd, has_d, hn, has_n, hr, ht));
                 }
 
                 // Compute instance transforms (hero tree + optional 3x3 Forest Grove)
@@ -2990,7 +2990,7 @@ impl LiquidGlassRenderer {
 
                     for model in &instances {
                         gl.uniform_matrix_4_f32_slice(loc_sm.as_ref(), false, model.as_ref());
-                        for (sm, (hd, _, _, _, _)) in self.submeshes.iter().zip(pbr_handles.iter()) {
+                        for (sm, (hd, _, _, _, _, _)) in self.submeshes.iter().zip(pbr_handles.iter()) {
                             gl.bind_texture(glow::TEXTURE_2D, Some(*hd));
                             gl.uniform_1_i32(loc_sa.as_ref(), if sm.alpha_test { 1 } else { 0 });
                             gl.bind_vertex_array(Some(sm.vao));
@@ -3114,7 +3114,7 @@ impl LiquidGlassRenderer {
 
                 for model in &instances {
                     gl.uniform_matrix_4_f32_slice(loc_model.as_ref(), false, model.as_ref());
-                    for (sm, &(hd, hn, has_n, hr, ht)) in self.submeshes.iter().zip(pbr_handles.iter()) {
+                    for (sm, &(hd, has_d, hn, has_n, hr, ht)) in self.submeshes.iter().zip(pbr_handles.iter()) {
                         if sm.double_sided || is_wire {
                             gl.disable(glow::CULL_FACE);
                         } else {
@@ -3139,7 +3139,7 @@ impl LiquidGlassRenderer {
                         gl.uniform_3_f32(loc_base.as_ref(), sm.base_color[0], sm.base_color[1], sm.base_color[2]);
                         gl.uniform_1_f32(loc_tint_w.as_ref(), tint_w);
                         gl.uniform_1_i32(loc_alpha.as_ref(), if sm.alpha_test { 1 } else { 0 });
-                        gl.uniform_1_i32(loc_has_tex.as_ref(), if sm.tex_diffuse.is_some() { 1 } else { 0 });
+                        gl.uniform_1_i32(loc_has_tex.as_ref(), if has_d { 1 } else { 0 });
                         gl.uniform_1_i32(loc_ds.as_ref(), if sm.double_sided { 1 } else { 0 });
                         gl.uniform_1_i32(loc_has_n.as_ref(), if has_n { 1 } else { 0 });
                         gl.bind_vertex_array(Some(sm.vao));

@@ -786,14 +786,193 @@ impl BotanicaStudioApp {
                 )
                 .clicked()
                 {
-                    self.route = StudioRoute::Samples;
+                    self.route = if self.route == StudioRoute::Samples {
+                        StudioRoute::Viewport
+                    } else {
+                        StudioRoute::Samples
+                    };
                 }
                 let pre_lbl = format!("Presets ({})", PRESET_NAMES.len());
                 if glass_sidebar_item(ui, glass, SidebarIcon::Presets, &pre_lbl, self.route == StudioRoute::Presets, None, t).clicked() {
                     self.route = StudioRoute::Presets;
                 }
 
-                if self.route == StudioRoute::Viewport {
+                if self.route == StudioRoute::Samples {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("SAMPLES LIBRARY").font(semibold_font(10.2)).color(t.muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let bc = if cached_cnt == self.sample_entries.len() && cached_cnt > 0 { t.ok } else { t.warn };
+                            ui.label(
+                                egui::RichText::new(format!("{cached_cnt}/{} · 1:1", self.sample_entries.len()))
+                                    .font(semibold_font(10.4))
+                                    .color(bc),
+                            );
+                        });
+                    });
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sample_filter)
+                            .hint_text("Filter samples...")
+                            .desired_width((inner.width() - 4.0).max(120.0)),
+                    );
+                    ui.add_space(4.0);
+
+                    // Single-row compact kind filter (All / Tree / Branch / Leaf)
+                    let kw = ((inner.width() - 12.0) / 4.0).floor().max(42.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (lbl, key) in [("All", "All"), ("Tree", "tree"), ("Branch", "branch"), ("Leaf", "leaf")] {
+                            let active = self.sample_category.eq_ignore_ascii_case(key);
+                            if glass_pill_button(ui, None, lbl, active, t, kw, 22.0).clicked() {
+                                self.sample_category = key.to_string();
+                            }
+                        }
+                    });
+                    ui.add_space(5.0);
+
+                    let q = self.sample_filter.to_ascii_lowercase();
+                    let cache_dir = self.session.sample_cache_dir.clone();
+                    let active_sample = self
+                        .session
+                        .exact_sample_path
+                        .as_deref()
+                        .map(|p| p.to_string_lossy().into_owned());
+
+                    // Collect filtered sample list (for click + Up/Down arrow-key browsing)
+                    let mut filtered_paths: Vec<(String, String, String, String, bool, u64)> = Vec::new();
+                    for entry in &self.sample_entries {
+                        let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let cat = entry.get("category").and_then(|v| v.as_str()).unwrap_or("");
+                        let kind = entry.get("kind").and_then(|v| v.as_str()).unwrap_or("tree");
+                        let path = entry.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        let exact = entry.get("exact_1to1_cached").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let tex_n = entry.get("textures").and_then(|v| v.as_u64()).unwrap_or(0);
+                        if !self.sample_category.eq_ignore_ascii_case("All")
+                            && !self.sample_category.eq_ignore_ascii_case(kind)
+                            && !self.sample_category.eq_ignore_ascii_case(cat)
+                        {
+                            continue;
+                        }
+                        if !q.is_empty()
+                            && !name.to_ascii_lowercase().contains(&q)
+                            && !cat.to_ascii_lowercase().contains(&q)
+                            && !kind.to_ascii_lowercase().contains(&q)
+                        {
+                            continue;
+                        }
+                        filtered_paths.push((
+                            path.to_string(),
+                            name.to_string(),
+                            cat.to_string(),
+                            kind.to_string(),
+                            exact,
+                            tex_n,
+                        ));
+                    }
+
+                    let mut load_target: Option<String> = None;
+                    // Support Up/Down arrow keys to flip through samples live while keeping panel open!
+                    if !ctx.wants_keyboard_input() && !filtered_paths.is_empty() {
+                        let down = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                        let up = ctx.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                        if down || up {
+                            let cur_idx = active_sample
+                                .as_deref()
+                                .and_then(|ap| filtered_paths.iter().position(|(p, ..)| p.eq_ignore_ascii_case(ap)));
+                            let next_idx = match (cur_idx, down) {
+                                (Some(ci), true) => (ci + 1) % filtered_paths.len(),
+                                (Some(ci), false) => (ci + filtered_paths.len() - 1) % filtered_paths.len(),
+                                (None, true) => 0,
+                                (None, false) => filtered_paths.len() - 1,
+                            };
+                            load_target = Some(filtered_paths[next_idx].0.clone());
+                        }
+                    }
+
+                    // Reserve exact bottom footer height so scroll list never overlaps bottom status block
+                    let footer_reserve = 64.0;
+                    let scroll_h = (ui.available_height() - footer_reserve).max(120.0);
+                    let row_w = (inner.width() - 10.0).max(150.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("qw_sidebar_samples_scroll")
+                        .max_height(scroll_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 5.0;
+                            for (path, name, cat, kind, exact, tex_n) in &filtered_paths {
+                                let is_selected = active_sample
+                                    .as_deref()
+                                    .map(|ap| ap.eq_ignore_ascii_case(path))
+                                    .unwrap_or(false);
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(row_w, 52.0), Sense::click());
+                                if ui.is_rect_visible(r) {
+                                    let p = ui.painter();
+                                    let bg = if is_selected {
+                                        Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), if t.is_dark { 58 } else { 42 })
+                                    } else if t.solid {
+                                        t.raised
+                                    } else if t.is_dark {
+                                        if resp.hovered() {
+                                            Color32::from_rgba_unmultiplied(32, 42, 60, 178)
+                                        } else {
+                                            Color32::from_rgba_unmultiplied(14, 18, 26, 132)
+                                        }
+                                    } else if resp.hovered() {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 215)
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 145)
+                                    };
+                                    let stroke = if is_selected {
+                                        Stroke::new(1.25_f32, t.accent)
+                                    } else if resp.hovered() {
+                                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 150))
+                                    } else {
+                                        Stroke::new(0.85_f32, soft_border(t))
+                                    };
+                                    p.rect_filled(r, CornerRadius::same(11), bg);
+                                    p.rect_stroke(r, CornerRadius::same(11), stroke, StrokeKind::Inside);
+
+                                    let thumb_r = Rect::from_min_size(Pos2::new(r.left() + 5.0, r.top() + 5.0), Vec2::splat(42.0));
+                                    p.rect_filled(thumb_r, CornerRadius::same(8), Color32::from_rgb(16, 20, 28));
+                                    if let Some(tid) = self.thumbs.get_or_request_sample(std::path::Path::new(path), &cache_dir, 96) {
+                                        p.image(tid, thumb_r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                    }
+
+                                    let tx = thumb_r.right() + 9.0;
+                                    let text_clip = Rect::from_min_max(Pos2::new(tx, r.top() + 2.0), Pos2::new(r.right() - 6.0, r.bottom() - 2.0));
+                                    let cp = p.with_clip_rect(text_clip);
+                                    cp.text(
+                                        Pos2::new(tx, r.top() + 17.5),
+                                        Align2::LEFT_CENTER,
+                                        name,
+                                        semibold_font(12.8),
+                                        t.fg,
+                                    );
+                                    let bc = if *exact { t.ok } else { t.warn };
+                                    cp.circle_filled(Pos2::new(tx + 3.5, r.bottom() - 15.0), 2.8, bc);
+                                    cp.text(
+                                        Pos2::new(tx + 10.5, r.bottom() - 15.0),
+                                        Align2::LEFT_CENTER,
+                                        format!("{cat} · {kind} · {tex_n} tex"),
+                                        FontId::proportional(10.8),
+                                        if is_selected { t.fg } else { t.muted },
+                                    );
+                                }
+                                if resp.clicked() {
+                                    load_target = Some(path.clone());
+                                }
+                            }
+                            if filtered_paths.is_empty() {
+                                ui.add_space(12.0);
+                                ui.label(egui::RichText::new("No matching samples").size(12.0).color(t.muted));
+                            }
+                        });
+
+                    if let Some(target_path) = load_target {
+                        self.load_sample_live(&target_path);
+                    }
+                } else if self.route == StudioRoute::Viewport {
                     ui.add_space(6.0);
                     section_micro_header(ui, "Add generator", t);
                     ui.set_max_width(inner.width());
@@ -2209,139 +2388,17 @@ impl BotanicaStudioApp {
         }
     }
 
-    fn draw_samples_page(&mut self, ctx: &egui::Context, glass: &mut GlassQueue, content_rect: Rect) {
-        let t = self.theme;
-        glass.push(content_rect, 18.0, GlassCorner::Squircle, GlassKind::Card, u32_to_f32(t.panel_u32), 0.46, 0.0, 0.0, 0.0);
-        let inner = content_rect.shrink2(Vec2::new(18.0, 16.0));
-
-        let mut load_target: Option<String> = None;
-        let cache_dir = self.session.sample_cache_dir.clone();
-        egui::Area::new(Id::new("qw_samples_area"))
-            .fixed_pos(inner.min)
-            .order(Order::Middle)
-            .show(ctx, |ui| {
-                ui.set_min_size(inner.size());
-                ui.set_max_size(inner.size());
-
-                let cached_cnt = self
-                    .sample_entries
-                    .iter()
-                    .filter(|v| v.get("exact_1to1_cached").and_then(|b| b.as_bool()).unwrap_or(false))
-                    .count();
-
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Tree It CC-BY samples").font(semibold_font(15.5)).color(t.fg));
-                    let (br, _) = ui.allocate_exact_size(Vec2::new(152.0, 24.0), Sense::hover());
-                    let bc = if cached_cnt == self.sample_entries.len() && cached_cnt > 0 { t.ok } else { t.warn };
-                    ui.painter().rect_filled(br, CornerRadius::same(12), Color32::from_rgba_unmultiplied(bc.r(), bc.g(), bc.b(), 28));
-                    ui.painter().rect_stroke(br, CornerRadius::same(12), Stroke::new(1.0_f32, bc), StrokeKind::Inside);
-                    ui.painter().text(br.center(), Align2::CENTER_CENTER, format!("{cached_cnt}/{} · 1:1 EXACT", self.sample_entries.len()), semibold_font(11.2), bc);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.sample_filter).hint_text("Filter samples...").desired_width(220.0));
-                    });
-                });
-                ui.add_space(8.0);
-
-                let mut cats: Vec<String> = vec!["All".into()];
-                for e in &self.sample_entries {
-                    if let Some(c) = e.get("category").and_then(|v| v.as_str()) {
-                        if !cats.iter().any(|x| x == c) {
-                            cats.push(c.to_string());
-                        }
-                    }
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
-                    for c in &cats {
-                        if glass_pill_button(ui, None, c, &self.sample_category == c, t, 54.0, 25.0).clicked() {
-                            self.sample_category = c.clone();
-                        }
-                    }
-                });
-                ui.add_space(10.0);
-
-                let q = self.sample_filter.to_ascii_lowercase();
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    let avail_w = ui.available_width().max(520.0);
-                    let cols = ((avail_w / 268.0).floor() as usize).max(2);
-                    let card_w = ((avail_w - (cols as f32 - 1.0) * 10.0 - 10.0) / cols as f32).max(220.0);
-                    egui::Grid::new("qw_samples_grid").num_columns(cols).spacing([10.0, 10.0]).show(ui, |ui| {
-                        let mut shown = 0usize;
-                        for entry in &self.sample_entries {
-                            let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                            let cat = entry.get("category").and_then(|v| v.as_str()).unwrap_or("");
-                            let path = entry.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                            let exact = entry.get("exact_1to1_cached").and_then(|v| v.as_bool()).unwrap_or(false);
-                            let tex_n = entry.get("textures").and_then(|v| v.as_u64()).unwrap_or(0);
-
-                            if self.sample_category != "All" && self.sample_category != cat {
-                                continue;
-                            }
-                            if !q.is_empty() && !name.to_ascii_lowercase().contains(&q) && !cat.to_ascii_lowercase().contains(&q) {
-                                continue;
-                            }
-
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, 82.0), Sense::click());
-                            let p = ui.painter();
-                            let bg = if t.solid {
-                                t.raised
-                            } else if t.is_dark {
-                                if resp.hovered() { Color32::from_rgba_unmultiplied(28, 36, 50, 175) } else { Color32::from_rgba_unmultiplied(14, 18, 26, 138) }
-                            } else if resp.hovered() {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 215)
-                            } else {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 145)
-                            };
-                            p.rect_filled(r, CornerRadius::same(14), bg);
-                            p.rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0_f32, if resp.hovered() { t.accent } else { soft_border(t) }), StrokeKind::Inside);
-
-                            // Real 3D cached thumbnail!
-                            let thumb_r = Rect::from_min_size(Pos2::new(r.left() + 9.0, r.top() + 9.0), Vec2::splat(64.0));
-                            p.rect_filled(thumb_r, CornerRadius::same(10), Color32::from_rgb(16, 20, 28));
-                            if let Some(tid) = self.thumbs.get_or_request_sample(std::path::Path::new(path), &cache_dir, 96) {
-                                p.image(tid, thumb_r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                            }
-
-                            let tx = thumb_r.right() + 12.0;
-                            p.text(Pos2::new(tx, r.top() + 22.0), Align2::LEFT_CENTER, name, semibold_font(13.5), t.fg);
-                            p.text(Pos2::new(tx, r.top() + 42.0), Align2::LEFT_CENTER, format!("{cat} · {tex_n} textures"), FontId::proportional(11.6), t.muted);
-
-                            let bc = if exact { t.ok } else { t.warn };
-                            p.circle_filled(Pos2::new(tx + 4.0, r.bottom() - 16.0), 3.2, bc);
-                            p.text(
-                                Pos2::new(tx + 12.0, r.bottom() - 16.0),
-                                Align2::LEFT_CENTER,
-                                if exact { "1:1 Exact cached" } else { "Procedural" },
-                                semibold_font(11.0),
-                                bc,
-                            );
-
-                            if resp.clicked() {
-                                load_target = Some(path.to_string());
-                            }
-                            shown += 1;
-                            if shown % cols == 0 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                });
-            });
-
-        if let Some(target_path) = load_target {
-            match self.session.open_any(&target_path) {
-                Ok(v) => {
-                    let mode = v.get("mode").and_then(|m| m.as_str()).unwrap_or("loaded");
-                    self.last_op_us = self.session.mesh.stats.build_time_us.max(1);
-                    self.mesh_arc = Arc::new(self.session.mesh.clone());
-                    self.mesh_revision = self.mesh_revision.wrapping_add(1).max(1);
-                    self.camera.frame_bbox(self.session.mesh.bbox, CameraPreset::Perspective);
-                    self.route = StudioRoute::Viewport;
-                    self.status_notice = format!("Loaded {} ({mode}) in {} us", self.session.project.name, self.last_op_us);
-                }
-                Err(e) => self.status_notice = format!("Failed loading sample: {e}"),
+    fn load_sample_live(&mut self, target_path: &str) {
+        match self.session.open_any(target_path) {
+            Ok(v) => {
+                let mode = v.get("mode").and_then(|m| m.as_str()).unwrap_or("loaded");
+                self.last_op_us = self.session.mesh.stats.build_time_us.max(1);
+                self.mesh_arc = Arc::new(self.session.mesh.clone());
+                self.mesh_revision = self.mesh_revision.wrapping_add(1).max(1);
+                self.camera.frame_bbox(self.session.mesh.bbox, CameraPreset::Perspective);
+                self.status_notice = format!("Loaded {} ({mode}) in {} us", self.session.project.name, self.last_op_us);
             }
+            Err(e) => self.status_notice = format!("Failed loading sample: {e}"),
         }
     }
 
@@ -2743,7 +2800,7 @@ impl eframe::App for BotanicaStudioApp {
             ctx.request_repaint();
         }
         let pad = 12.0;
-        let sidebar_w = 216.0;
+        let sidebar_w = if self.route == StudioRoute::Samples { 286.0 } else { 216.0 };
         let header_h = 56.0;
         let inspector_w = 362.0;
 
@@ -2783,7 +2840,7 @@ impl eframe::App for BotanicaStudioApp {
             camera: self.camera.clone(),
             material_mode: self.session.project.general.material_mode,
             lighting: self.session.project.lighting.clone(),
-            show_3d_scene: self.route == StudioRoute::Viewport,
+            show_3d_scene: matches!(self.route, StudioRoute::Viewport | StudioRoute::Samples),
             show_grid: self.show_grid,
             show_shadows: self.show_shadows,
             show_human_scale: self.show_human_scale,
@@ -2814,15 +2871,12 @@ impl eframe::App for BotanicaStudioApp {
         self.draw_floating_header(ctx, &mut glass_q, header_rect);
 
         match self.route {
-            StudioRoute::Viewport => {
+            StudioRoute::Viewport | StudioRoute::Samples => {
                 self.draw_viewport_stage(ctx, &mut glass_q, stage_rect, screen);
                 self.draw_inspector_card(ctx, &mut glass_q, inspector_rect);
             }
             StudioRoute::Breed => {
                 self.draw_breed_page(ctx, &mut glass_q, full_content_rect);
-            }
-            StudioRoute::Samples => {
-                self.draw_samples_page(ctx, &mut glass_q, full_content_rect);
             }
             StudioRoute::Presets => {
                 self.draw_presets_page(ctx, &mut glass_q, full_content_rect);
@@ -3032,8 +3086,8 @@ impl eframe::App for BotanicaStudioApp {
                 }
                 let tex_busy = self.gl_renderer.lock().map(|r| r.has_pending_textures()).unwrap_or(false);
                 let thumb_busy = self.thumbs.has_pending();
-                let min_f = if self.route == StudioRoute::Presets { 24 } else { 5 };
-                let max_f = if self.route == StudioRoute::Presets { 420 } else { 70 };
+                let min_f = if matches!(self.route, StudioRoute::Presets | StudioRoute::Samples) { 24 } else { 5 };
+                let max_f = if matches!(self.route, StudioRoute::Presets | StudioRoute::Samples) { 420 } else { 70 };
                 if (self.batch_job_frames >= min_f && !tex_busy && !thumb_busy) || self.batch_job_frames >= max_f {
                     let save_path = PathBuf::from(&job.output);
                     if let Some(parent) = save_path.parent() {
@@ -3091,8 +3145,8 @@ impl eframe::App for BotanicaStudioApp {
             self.screenshot_frames += 1;
             let tex_busy = self.gl_renderer.lock().map(|r| r.has_pending_textures()).unwrap_or(false);
             let thumb_busy = self.thumbs.has_pending();
-            let min_frames = if self.route == StudioRoute::Presets { 36 } else { 6 };
-            let max_frames = if self.route == StudioRoute::Presets { 420 } else { 90 };
+            let min_frames = if matches!(self.route, StudioRoute::Presets | StudioRoute::Samples) { 36 } else { 6 };
+            let max_frames = if matches!(self.route, StudioRoute::Presets | StudioRoute::Samples) { 420 } else { 90 };
             if (self.screenshot_frames >= min_frames && !tex_busy && !thumb_busy) || self.screenshot_frames >= max_frames {
                 let save_path = out_path.clone();
                 let done_flag = self.screenshot_done.clone();
