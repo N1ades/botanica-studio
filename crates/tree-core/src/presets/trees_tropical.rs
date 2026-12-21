@@ -659,13 +659,13 @@ pub fn preset_jacaranda() -> TreeProject {
 
     let lacy_leaves = LeafGenerator {
         name: "1) Lacy Bipinnate Foliage".into(),
-        count: 210,
+        count: 190,
         sides: 1,
         segments: 2,
         back_faces: BackFaceMode::CrossQuad,
-        length: 34.0,
-        width: 30.0,
-        bend: 22.0,
+        length: 22.0,
+        width: 20.0,
+        bend: 20.0,
         fold: 14.0,
         prune_overlap: 16.0,
         attachment: AttachmentTarget::Branch,
@@ -673,7 +673,7 @@ pub fn preset_jacaranda() -> TreeProject {
         position_min: 22.0,
         position_max: 96.0,
         color_set_name: String::new(),
-        color_tint: [0.28, 0.50, 0.22],
+        color_tint: [0.30, 0.52, 0.24],
         texture: foliage,
         ..LeafGenerator::default()
     };
@@ -682,16 +682,16 @@ pub fn preset_jacaranda() -> TreeProject {
     violet_bells.name = "2) Violet-Blue Blossoms (3D)".into();
     violet_bells.attachment = AttachmentTarget::Branch;
     violet_bells.attachment_layer = 0;
-    violet_bells.count = 135;
-    violet_bells.length = 4.2;
-    violet_bells.width = 4.2;
-    violet_bells.position_min = 38.0;
+    violet_bells.count = 165;
+    violet_bells.length = 9.5;
+    violet_bells.width = 9.5;
+    violet_bells.position_min = 34.0;
     violet_bells.position_max = 100.0;
     violet_bells.color_set_name = String::new();
-    violet_bells.color_tint = [0.48, 0.34, 0.94];
+    violet_bells.color_tint = [0.54, 0.40, 0.96];
     violet_bells.flower_style = FlowerStyle::Bell;
     violet_bells.flower_petals = 5;
-    violet_bells.flower_core_color = [0.78, 0.70, 0.99];
+    violet_bells.flower_core_color = [0.80, 0.74, 1.0];
     violet_bells.texture = petal.clone();
 
     let mut canopy_bells = violet_bells.clone();
@@ -699,12 +699,12 @@ pub fn preset_jacaranda() -> TreeProject {
     canopy_bells.seed = 107;
     canopy_bells.attachment = AttachmentTarget::Branchlet;
     canopy_bells.attachment_layer = 0;
-    canopy_bells.count = 145;
-    canopy_bells.length = 3.8;
-    canopy_bells.width = 3.8;
-    canopy_bells.position_min = 42.0;
+    canopy_bells.count = 175;
+    canopy_bells.length = 8.6;
+    canopy_bells.width = 8.6;
+    canopy_bells.position_min = 38.0;
     canopy_bells.position_max = 100.0;
-    canopy_bells.color_tint = [0.56, 0.42, 0.96];
+    canopy_bells.color_tint = [0.60, 0.46, 0.98];
     canopy_bells.texture = petal;
 
     p.leaves = vec![lacy_leaves, violet_bells, canopy_bells];
@@ -779,21 +779,21 @@ pub fn preset_ginkgo_biloba() -> TreeProject {
 
     let gold_main = LeafGenerator {
         name: "1) Golden Ginkgo Fans".into(),
-        count: 290,
+        count: 340,
         sides: 1,
         segments: 2,
         back_faces: BackFaceMode::CrossQuad,
-        length: 34.0,
-        width: 32.0,
-        bend: 16.0,
-        fold: 16.0,
-        prune_overlap: 16.0,
+        length: 22.0,
+        width: 21.0,
+        bend: 14.0,
+        fold: 14.0,
+        prune_overlap: 14.0,
         attachment: AttachmentTarget::Branch,
         attachment_layer: 0,
         position_min: 18.0,
         position_max: 100.0,
         color_set_name: String::new(),
-        color_tint: [0.96, 0.78, 0.14],
+        color_tint: [1.0, 0.96, 0.86],
         texture: leaf.clone(),
         ..LeafGenerator::default()
     };
@@ -803,10 +803,10 @@ pub fn preset_ginkgo_biloba() -> TreeProject {
     gold_outer.seed = 61;
     gold_outer.attachment = AttachmentTarget::Branchlet;
     gold_outer.attachment_layer = 0;
-    gold_outer.count = 220;
-    gold_outer.length = 28.0;
-    gold_outer.width = 26.0;
-    gold_outer.color_tint = [0.92, 0.68, 0.12];
+    gold_outer.count = 260;
+    gold_outer.length = 19.0;
+    gold_outer.width = 18.0;
+    gold_outer.color_tint = [1.0, 0.94, 0.80];
     gold_outer.texture = leaf;
 
     p.leaves = vec![gold_main, gold_outer];
@@ -1268,21 +1268,21 @@ pub fn preset_fig_tree() -> TreeProject {
 
     let big_leaves = LeafGenerator {
         name: "1) 5-Lobed Palmate Fig Canopy".into(),
-        count: 190,
+        count: 290,
         sides: 2,
-        segments: 3,
-        back_faces: BackFaceMode::DoubleSided,
-        length: 42.0,
-        width: 40.0,
-        bend: 22.0,
-        fold: 18.0,
-        prune_overlap: 20.0,
+        segments: 2,
+        back_faces: BackFaceMode::CrossQuad,
+        length: 17.5,
+        width: 16.5,
+        bend: 20.0,
+        fold: 16.0,
+        prune_overlap: 14.0,
         attachment: AttachmentTarget::Branch,
         attachment_layer: 0,
         position_min: 22.0,
         position_max: 100.0,
         color_set_name: String::new(),
-        color_tint: [0.22, 0.44, 0.16],
+        color_tint: [0.24, 0.46, 0.18],
         texture: leaf.clone(),
         ..LeafGenerator::default()
     };
@@ -1292,10 +1292,10 @@ pub fn preset_fig_tree() -> TreeProject {
     tip_leaves.seed = 71;
     tip_leaves.attachment = AttachmentTarget::Branchlet;
     tip_leaves.attachment_layer = 0;
-    tip_leaves.count = 100;
-    tip_leaves.length = 34.0;
-    tip_leaves.width = 32.0;
-    tip_leaves.color_tint = [0.26, 0.49, 0.18];
+    tip_leaves.count = 180;
+    tip_leaves.length = 15.0;
+    tip_leaves.width = 14.0;
+    tip_leaves.color_tint = [0.28, 0.51, 0.20];
     tip_leaves.texture = leaf;
 
     p.leaves = vec![big_leaves, tip_leaves];
@@ -1757,15 +1757,15 @@ pub fn preset_walnut_tree() -> TreeProject {
 
     let inner = LeafGenerator {
         name: "1) Lush Pinnate Walnut Crown".into(),
-        count: 290,
+        count: 340,
         sides: 1,
         segments: 2,
         back_faces: BackFaceMode::CrossQuad,
-        length: 38.0,
-        width: 34.0,
+        length: 25.0,
+        width: 23.0,
         bend: 20.0,
         fold: 16.0,
-        prune_overlap: 18.0,
+        prune_overlap: 15.0,
         attachment: AttachmentTarget::Branch,
         attachment_layer: 0,
         position_min: 20.0,
@@ -1781,9 +1781,9 @@ pub fn preset_walnut_tree() -> TreeProject {
     outer.seed = 83;
     outer.attachment = AttachmentTarget::Branchlet;
     outer.attachment_layer = 0;
-    outer.count = 230;
-    outer.length = 32.0;
-    outer.width = 28.0;
+    outer.count = 270;
+    outer.length = 22.0;
+    outer.width = 20.0;
     outer.color_tint = [0.27, 0.48, 0.18];
     outer.texture = leaf;
 
@@ -1880,15 +1880,15 @@ pub fn preset_european_beech() -> TreeProject {
 
     let emerald_inner = LeafGenerator {
         name: "1) Deep Beech Emerald Canopy".into(),
-        count: 300,
+        count: 350,
         sides: 1,
         segments: 2,
         back_faces: BackFaceMode::CrossQuad,
-        length: 34.0,
-        width: 28.0,
+        length: 23.0,
+        width: 20.0,
         bend: 16.0,
         fold: 14.0,
-        prune_overlap: 18.0,
+        prune_overlap: 15.0,
         attachment: AttachmentTarget::Branch,
         attachment_layer: 0,
         position_min: 18.0,
@@ -1904,9 +1904,9 @@ pub fn preset_european_beech() -> TreeProject {
     copper_outer.seed = 59;
     copper_outer.attachment = AttachmentTarget::Branchlet;
     copper_outer.attachment_layer = 0;
-    copper_outer.count = 240;
-    copper_outer.length = 28.0;
-    copper_outer.width = 24.0;
+    copper_outer.count = 280;
+    copper_outer.length = 20.0;
+    copper_outer.width = 17.0;
     copper_outer.color_tint = [0.38, 0.42, 0.18];
     copper_outer.texture = leaf;
 
@@ -1983,15 +1983,15 @@ pub fn preset_horse_chestnut() -> TreeProject {
 
     let palmate = LeafGenerator {
         name: "1) Palmate Chestnut Foliage".into(),
-        count: 260,
+        count: 360,
         sides: 1,
         segments: 2,
         back_faces: BackFaceMode::CrossQuad,
-        length: 36.0,
-        width: 34.0,
-        bend: 22.0,
-        fold: 16.0,
-        prune_overlap: 18.0,
+        length: 14.5,
+        width: 14.0,
+        bend: 20.0,
+        fold: 15.0,
+        prune_overlap: 12.0,
         attachment: AttachmentTarget::Branch,
         attachment_layer: 0,
         position_min: 20.0,
@@ -2007,9 +2007,9 @@ pub fn preset_horse_chestnut() -> TreeProject {
     outer_palmate.seed = 41;
     outer_palmate.attachment = AttachmentTarget::Branchlet;
     outer_palmate.attachment_layer = 0;
-    outer_palmate.count = 180;
-    outer_palmate.length = 30.0;
-    outer_palmate.width = 28.0;
+    outer_palmate.count = 260;
+    outer_palmate.length = 12.5;
+    outer_palmate.width = 12.0;
     outer_palmate.color_tint = [0.24, 0.47, 0.18];
     outer_palmate.texture = leaf;
 
@@ -2484,16 +2484,16 @@ pub fn preset_eucalyptus() -> TreeProject {
 
     let pendulous = LeafGenerator {
         name: "1) Pendulous Silvery-Blue Sickles".into(),
-        count: 240,
+        count: 310,
         sides: 1,
         segments: 3,
         back_faces: BackFaceMode::CrossQuad,
-        length: 38.0,
-        width: 24.0,
-        bend: 34.0,
+        length: 23.0,
+        width: 15.0,
+        bend: 32.0,
         fold: 14.0,
         gravity: 58.0,
-        prune_overlap: 16.0,
+        prune_overlap: 14.0,
         attachment: AttachmentTarget::Branch,
         attachment_layer: 0,
         position_min: 24.0,
@@ -2509,9 +2509,9 @@ pub fn preset_eucalyptus() -> TreeProject {
     outer.seed = 73;
     outer.attachment = AttachmentTarget::Branchlet;
     outer.attachment_layer = 0;
-    outer.count = 180;
-    outer.length = 34.0;
-    outer.width = 21.0;
+    outer.count = 230;
+    outer.length = 20.0;
+    outer.width = 13.0;
     outer.gravity = 66.0;
     outer.color_tint = [0.44, 0.62, 0.56];
     outer.texture = leaf;

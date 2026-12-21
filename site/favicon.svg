@@ -1,16 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="bg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0E241C"/>
-      <stop offset="100%" stop-color="#07110E"/>
-    </linearGradient>
-    <linearGradient id="leaf" x1="18" y1="12" x2="48" y2="52" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6EE7B7"/>
-      <stop offset="55%" stop-color="#10B981"/>
-      <stop offset="100%" stop-color="#059669"/>
-    </linearGradient>
-  </defs>
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)" stroke="#34D399" stroke-opacity="0.45" stroke-width="2"/>
-  <path d="M32 11C43.5 16.5 49 27.5 46.5 39.5C44.5 48.2 38.2 52.8 32 53C25.8 52.8 19.5 48.2 17.5 39.5C15 27.5 20.5 16.5 32 11Z" fill="url(#leaf)"/>
-  <path d="M32 16V51M32 27L40.5 22M32 35L22.5 29.5M32 42L41 36.5" stroke="#07130F" stroke-width="2.4" stroke-linecap="round"/>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#0B130D" stroke="#A8F028" stroke-opacity="0.32" stroke-width="2"/>
+  <path d="M47.5 14.5C33.5 14 21 21.5 17 34.5C15.4 39.8 16.4 45 19.2 48.8C22.4 50.6 27.6 50.8 33 48.6C44.5 43.8 50 31.2 47.5 14.5Z" fill="#A8F028"/>
+  <path d="M16.5 49.5C22.5 42.5 31 33.5 42 22.5" stroke="#0A120C" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M27.5 38.2L26 29.5M34.5 31L42 30.5" stroke="#0A120C" stroke-width="2.4" stroke-linecap="round"/>
 </svg>

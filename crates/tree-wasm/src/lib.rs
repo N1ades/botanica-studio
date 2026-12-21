@@ -300,6 +300,20 @@ pub extern "C" fn wasm_tex_count() -> usize {
     STATE.with(|c| c.borrow().as_ref().map(|s| s.textures.len()).unwrap_or(0))
 }
 
+/// Ensure a procedural PBR texture URI (e.g. `proc://bark/moss_bed`) is synthesized and return its ID.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ensure_tex(ptr: *const u8, len: usize) -> i32 {
+    ensure_init();
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let uri = std::str::from_utf8(slice).unwrap_or("");
+    STATE.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|st| ensure_proc_texture(st, Some(uri)))
+            .unwrap_or(-1)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_tex_width(id: usize) -> u32 {
     ensure_init();

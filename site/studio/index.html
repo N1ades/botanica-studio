@@ -8,53 +8,80 @@
 <link rel="canonical" href="https://botanica.nyades.dev/studio/">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <style>
-  :root { --bg:#060a08; --panel:rgba(12,20,17,0.86); --border:rgba(205,236,218,0.14); --accent:#34d399; --text:#f3f7f4; --muted:#9fb5a9; }
-  * { box-sizing:border-box; }
+  :root {
+    --bg: #080d0a;
+    --panel: #101813;
+    --inset: #152019;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --lime: #a8f028;
+    --lime-ink: #081207;
+    --text: #f3f7f4;
+    --muted: #8a9b8f;
+  }
+  * { box-sizing: border-box; }
   body {
-    margin:0; height:100vh; overflow:hidden; color:var(--text);
-    font:13px/1.45 "Inter","Segoe UI",system-ui,sans-serif;
-    background: radial-gradient(circle at 72% 28%, #103224 0%, #07110d 55%, #040706 100%);
-    display:grid; grid-template-columns:312px 1fr; gap:14px; padding:14px;
+    margin: 0;
+    height: 100vh;
+    overflow: hidden;
+    color: var(--text);
+    font: 13px/1.45 "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    display: grid;
+    grid-template-columns: 312px 1fr;
+    gap: 14px;
+    padding: 14px;
   }
-  .glass {
-    background:var(--panel); backdrop-filter:blur(22px) saturate(150%);
-    border:1px solid var(--border); border-radius:22px;
-    box-shadow:0 24px 60px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.08);
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
   }
-  aside { padding:16px; display:flex; flex-direction:column; gap:10px; overflow:auto; }
-  .top-link { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#6ee7b7; text-decoration:none; font-weight:600; }
-  .top-link:hover { text-decoration:underline; }
-  h1 { margin:0; font-size:16px; font-weight:700; display:flex; align-items:center; gap:9px; }
-  .badge { width:26px; height:26px; border-radius:8px; background:linear-gradient(135deg,#34d399,#059669); display:grid; place-items:center; font-weight:800; color:#04150e; }
-  .micro { font-size:10.5px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin-top:4px; }
-  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  .val { font-family:"JetBrains Mono",Consolas,monospace; color:#6ee7b7; font-size:11.5px; }
-  input[type=range] { width:100%; accent-color:var(--accent); }
+  aside { padding: 16px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+  .top-link { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--lime); text-decoration: none; font-weight: 700; }
+  .top-link:hover { text-decoration: underline; }
+  h1 { margin: 0; font-size: 16px; font-weight: 800; display: flex; align-items: center; gap: 9px; color: var(--text); letter-spacing: -0.02em; }
+  .micro { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin-top: 4px; font-family: "JetBrains Mono", Consolas, monospace; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .val { font-family: "JetBrains Mono", Consolas, monospace; color: var(--lime); font-weight: 700; font-size: 11.5px; }
+  input[type=range] { width: 100%; accent-color: var(--lime); }
   select, button {
-    width:100%; padding:8px 10px; border-radius:999px; border:1px solid var(--border);
-    background:rgba(255,255,255,.05); color:var(--text); cursor:pointer; font:inherit; font-weight:600;
+    width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--inset); color: var(--text); cursor: pointer; font: inherit; font-weight: 600;
   }
-  select option { background:#0a120f; color:#f3f7f4; }
-  button.primary { background:linear-gradient(180deg,#43e2a7,#10b981); border-color:rgba(167,243,208,.45); color:#03150e; font-weight:700; }
-  button.is-active { background:rgba(52,211,153,.18); border-color:rgba(110,231,183,.55); color:#a7f3d0; }
-  button:hover { background:rgba(255,255,255,.11); }
-  button.primary:hover { filter:brightness(1.06); }
-  .lod-row { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
-  .lod-row button { padding:6px 4px; font-size:11.5px; }
-  main { position:relative; overflow:hidden; }
-  canvas { width:100%; height:100%; display:block; cursor:grab; }
-  canvas:active { cursor:grabbing; }
-  .hud { position:absolute; bottom:14px; left:14px; right:14px; padding:10px 16px; display:flex; justify-content:space-between; align-items:center; font-family:"JetBrains Mono",Consolas,monospace; font-size:11.5px; border-radius:999px; pointer-events:none; gap:12px; flex-wrap:wrap; }
-  @media (max-width:860px) {
-    body { grid-template-columns:1fr; grid-template-rows:auto auto; height:auto; min-height:100vh; overflow:auto; }
-    main { order:-1; min-height:52vh; }
+  select option { background: #101813; color: #f3f7f4; }
+  button.primary { background: var(--lime); border-color: var(--lime); color: var(--lime-ink); font-weight: 700; }
+  button.is-active { background: var(--lime); border-color: var(--lime); color: var(--lime-ink); }
+  button:hover { border-color: rgba(168, 240, 40, 0.36); }
+  button.primary:hover { filter: brightness(1.06); }
+  .lod-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .lod-row button { padding: 6px 4px; font-size: 11.5px; }
+  main {
+    position: relative;
+    overflow: hidden;
+    background: radial-gradient(ellipse at 50% 34%, #16241b 0%, #0b120d 62%, #070b08 100%);
+  }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  .hud {
+    position: absolute; bottom: 14px; left: 14px; right: 14px; padding: 10px 16px;
+    display: flex; justify-content: space-between; align-items: center;
+    font-family: "JetBrains Mono", Consolas, monospace; font-size: 11.5px;
+    border-radius: 999px; pointer-events: none; gap: 12px; flex-wrap: wrap;
+    background: rgba(8, 13, 10, 0.84); border: 1px solid var(--border-strong); color: #dce7de;
+    backdrop-filter: blur(10px);
+  }
+  .hud strong { color: var(--lime); }
+  @media (max-width: 860px) {
+    body { grid-template-columns: 1fr; grid-template-rows: auto auto; height: auto; min-height: 100vh; overflow: auto; }
+    main { order: -1; min-height: 52vh; }
   }
 </style>
 </head>
 <body>
-  <aside class="glass">
+  <aside class="panel">
     <a class="top-link" href="../">← botanica.nyades.dev</a>
-    <h1><span class="badge">B</span> Botanica Studio WASM</h1>
+    <h1><img src="../favicon.svg" alt="" width="24" height="24"> Botanica Studio WASM</h1>
     <div class="micro">Species preset (156 built-in)</div>
     <select id="preset"></select>
 
@@ -78,16 +105,16 @@
       <button id="toggle-wind-vis">COLOR_0</button>
     </div>
     <button class="primary" id="dl-glb">Download Textured .GLB</button>
-    <a href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Studio-v0.8.0-windows-x64.zip" style="display:block;text-align:center;padding:8px 12px;border-radius:999px;border:1px solid var(--border);color:#6ee7b7;text-decoration:none;font-weight:600;font-size:12px;">Download Full Windows App (6.6 MB)</a>
+    <a href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Studio-v0.8.0-windows-x64.zip" style="display:block;text-align:center;padding:8px 12px;border-radius:8px;border:1px solid var(--border-strong);background:rgba(255,255,255,0.04);color:#e6eee8;text-decoration:none;font-weight:700;font-size:12px;">Download Windows App (6.6 MB)</a>
   </aside>
-  <main class="glass">
+  <main class="panel">
     <canvas id="gl"></canvas>
-    <div class="hud glass" id="hud">Loading Rust WASM engine + 512px procedural PBR...</div>
+    <div class="hud" id="hud">Loading Rust WASM engine + 512px procedural PBR...</div>
   </main>
 
 <script type="module">
 const PRESETS = [
-  "sakura","autumn_maple","ginkgo_biloba","blue_spruce","spruce","silver_birch","wisteria_tree","bonsai","olive_tree","palm","english_oak","oak","red_rose","orchid","sunflower","daffodil","bearded_iris","dahlia","monstera","echeveria","barrel_cactus","tomato_plant","fly_agaric_cluster",
+  "silver_birch","sakura","autumn_maple","ginkgo_biloba","blue_spruce","spruce","wisteria_tree","bonsai","olive_tree","palm","english_oak","oak","red_rose","orchid","sunflower","daffodil","bearded_iris","dahlia","monstera","echeveria","barrel_cactus","tomato_plant","fly_agaric_cluster",
   "birch","maple","pine","alpine_pine","willow","weeping_willow_hero","fir","cypress","redwood","acacia","baobab","apple_blossom","dead_tree","bamboo","coconut_palm","tropical_fern","stump",
   "magnolia_tree","jacaranda","lemon_tree","orange_tree","fig_tree","pomegranate_tree","peach_blossom","cherry_tree","walnut_tree","european_beech","horse_chestnut","larch_autumn","cedar_lebanon","eucalyptus",
   "date_palm","banana_plant","papaya_tree","banyan_tree","mangrove","dragon_blood_tree","travelers_palm","bird_of_paradise","fiddle_leaf_fig","rubber_plant","cacao_tree",
@@ -102,7 +129,7 @@ const sel = document.getElementById("preset");
 PRESETS.forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = p.replace(/_/g," ").replace(/\b\w/g, c => c.toUpperCase()); sel.appendChild(o); });
 
 const canvas = document.getElementById("gl");
-const gl = canvas.getContext("webgl2", { antialias: true, alpha: true });
+const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
 const anisoExt = gl.getExtension("EXT_texture_filter_anisotropic") || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic");
 const maxAniso = anisoExt ? gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1;
 
@@ -110,21 +137,22 @@ let wasm, mem, vbo, ibo, groundVbo, idxCount = 0, submeshes = [], glTexCache = [
 let yaw = 0.52, pitch = 0.19, dist = 12.0, targetY = 4.0, groundRad = 4.0;
 let windOn = true, wireOn = false, windVisOn = false, activeLod = 0;
 
-function uploadTex(w, pix) {
+function uploadTex(w, pix, clamp) {
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, w, 0, gl.RGBA, gl.UNSIGNED_BYTE, pix);
   gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  const wrap = clamp ? gl.CLAMP_TO_EDGE : gl.REPEAT;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   if (anisoExt && maxAniso > 1) gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
   return t;
 }
-const whiteTex = uploadTex(1, new Uint8Array([255,255,255,255]));
-const flatNormTex = uploadTex(1, new Uint8Array([128,128,255,255]));
+const whiteTex = uploadTex(1, new Uint8Array([255,255,255,255]), false);
+const flatNormTex = uploadTex(1, new Uint8Array([128,128,255,255]), false);
 
 const VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
@@ -162,7 +190,7 @@ vec3 perturbNormal(vec3 Ng, vec3 pos, vec2 uv) {
 void main(){
   vec4 tex = (u_has_tex > 0.5) ? texture(u_diffuse, v_uv) : vec4(1.0);
   if (u_has_tex > 0.5 && u_alpha_test > 0.5 && u_wire < 0.5 && tex.a < 0.40) discard;
-  if (u_wire > 0.5) { o = vec4(0.32, 0.90, 0.66, 0.88); return; }
+  if (u_wire > 0.5) { o = vec4(0.66, 0.94, 0.16, 0.92); return; }
   if (u_wind_vis > 0.5) { float ao = clamp(v_wind.a, 0.35, 1.0); o = vec4(v_wind.rgb * ao, 1.0); return; }
   vec3 Ng = normalize(v_norm);
   if (!gl_FrontFacing && u_alpha_test < 0.5) Ng = -Ng;
@@ -172,13 +200,13 @@ void main(){
   vec3 albedo = (u_has_tex > 0.5) ? texLin * mix(vec3(1.0), vcLin, u_tint_weight) : vcLin;
   bool isFoliage = (u_alpha_test > 0.5 || u_double_sided > 0.5);
   vec3 L = normalize(vec3(0.56, 0.78, 0.46)), V = normalize(u_eye - v_pos), H = normalize(L + V);
-  float ao = clamp(v_wind.a, 0.24, 1.0);
+  float ao = clamp(v_wind.a, 0.28, 1.0);
   float ndl = max(dot(N, L), 0.0);
-  float diff = isFoliage ? max((dot(N, L) + 0.48) / 1.48, 0.0) : max((dot(N, L) + 0.14) / 1.14, 0.0);
-  vec3 amb = mix(vec3(0.08,0.12,0.11), vec3(0.28,0.38,0.37), 0.5 + 0.5 * N.y) * ao;
-  float sss = isFoliage ? (pow(max(dot(-L, V), 0.0), 2.5) * 0.34 + (1.0 - ndl) * 0.12) : 0.0;
-  float spec = pow(max(dot(N, H), 0.0), isFoliage ? 18.0 : 28.0) * (isFoliage ? 0.09 : 0.12);
-  vec3 lit = albedo * (amb + vec3(1.42,1.28,1.08) * (diff * 0.96 * ao + sss)) + vec3(0.95,0.98,0.96) * spec;
+  float diff = isFoliage ? max((dot(N, L) + 0.50) / 1.50, 0.0) : max((dot(N, L) + 0.16) / 1.16, 0.0);
+  vec3 amb = mix(vec3(0.14,0.19,0.14), vec3(0.36,0.46,0.40), 0.5 + 0.5 * N.y) * ao;
+  float sss = isFoliage ? (pow(max(dot(-L, V), 0.0), 2.4) * 0.42 + (1.0 - ndl) * 0.14) : 0.0;
+  float spec = pow(max(dot(N, H), 0.0), isFoliage ? 20.0 : 28.0) * (isFoliage ? 0.08 : 0.10);
+  vec3 lit = albedo * (amb + vec3(1.66,1.52,1.22) * (diff * 0.96 * ao + sss)) + vec3(0.98,0.96,0.90) * spec;
   lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);
   o = vec4(pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`;
@@ -189,12 +217,10 @@ const G_FS = `#version 300 es
 precision highp float; in vec2 v_uv; out vec4 o;
 void main(){
   float r = length(v_uv); if (r > 1.0) discard;
-  float shadow = smoothstep(0.68, 0.0, r) * 0.48;
-  vec2 g = abs(fract(v_uv * 5.0 - 0.5) - 0.5) / max(fwidth(v_uv * 5.0), vec2(0.001));
-  float line = 1.0 - min(min(g.x, g.y), 1.0);
-  float ring = smoothstep(0.015, 0.0, abs(r - 0.96));
-  float fade = smoothstep(1.0, 0.35, r);
-  o = vec4(mix(vec3(0.02,0.05,0.04), vec3(0.24,0.72,0.54), max(line*0.22, ring*0.35)*fade), clamp(shadow + max(line*0.16, ring*0.35)*fade, 0.0, 0.72));
+  float shadow = smoothstep(0.72, 0.0, r) * 0.44;
+  float ring = smoothstep(0.018, 0.0, abs(r - 0.94)) * 0.34;
+  float fade = smoothstep(1.0, 0.42, r);
+  o = vec4(mix(vec3(0.05,0.09,0.06), vec3(0.66,0.94,0.16), ring*fade), clamp(shadow + ring*fade, 0.0, 0.56));
 }`;
 function compile(ty, src){ const s = gl.createShader(ty); gl.shaderSource(s, src); gl.compileShader(s); return s; }
 function link(vs, fs){ const p = gl.createProgram(); gl.attachShader(p, compile(gl.VERTEX_SHADER, vs)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; }
@@ -203,14 +229,16 @@ vbo = gl.createBuffer(); ibo = gl.createBuffer(); groundVbo = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, groundVbo);
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, 1,1, -1,-1, 1,1, -1,1]), gl.STATIC_DRAW);
 
-function syncTextures(n) {
+function syncTextures(n, alphaSet) {
   while (glTexCache.length < n) {
     const id = glTexCache.length, w = wasm.wasm_tex_width(id);
-    if (!w) { glTexCache.push({ diff: whiteTex, norm: flatNormTex }); continue; }
+    if (!w) { glTexCache.push({ diff: whiteTex, norm: flatNormTex, clamped: false }); continue; }
     const nb = w * w * 4;
+    const clamped = alphaSet.has(id);
     glTexCache.push({
-      diff: uploadTex(w, new Uint8Array(mem.buffer, wasm.wasm_tex_diffuse_ptr(id), nb)),
-      norm: uploadTex(w, new Uint8Array(mem.buffer, wasm.wasm_tex_normal_ptr(id), nb)),
+      diff: uploadTex(w, new Uint8Array(mem.buffer, wasm.wasm_tex_diffuse_ptr(id), nb), clamped),
+      norm: uploadTex(w, new Uint8Array(mem.buffer, wasm.wasm_tex_normal_ptr(id), nb), clamped),
+      clamped,
     });
   }
 }
@@ -223,13 +251,15 @@ function syncMesh(ms, refit = true) {
   idxCount = il;
   const st = JSON.parse(new TextDecoder().decode(new Uint8Array(mem.buffer, wasm.wasm_stats_ptr(), wasm.wasm_stats_len())));
   submeshes = st.submeshes || [];
-  syncTextures(st.tex_count || 0);
+  const alphaSet = new Set();
+  for (const sm of submeshes) if (sm.alpha_test && sm.tex_id >= 0) alphaSet.add(sm.tex_id);
+  syncTextures(st.tex_count || 0, alphaSet);
   if (refit) {
     const dx = (st.max[0]-st.min[0])*0.5, dy = (st.max[1]-st.min[1])*0.5, dz = (st.max[2]-st.min[2])*0.5;
     const r = Math.max(Math.hypot(dx, dy, dz), 0.25);
     targetY = (st.min[1] + st.max[1]) * 0.5;
-    dist = (r / Math.sin(0.32)) * 1.14;
-    groundRad = Math.max(Math.hypot(dx, dz) * 1.35, 0.65);
+    dist = (r / Math.sin(0.32)) * 1.04;
+    groundRad = Math.max(Math.hypot(dx, dz) * 1.38, 0.70);
   }
   document.getElementById("hud").innerHTML =
     `<span><strong>${st.name}</strong> · LOD${st.lod_level || 0} · ${st.triangles.toLocaleString()} tris · ${st.draw_calls} raw DC · H ${st.height_m.toFixed(2)}m</span><span>${ms.toFixed(1)} ms WASM · 512px PBR</span>`;
@@ -271,7 +301,8 @@ function mat4LookAt(e, c){
 function mul4(a,b){ const o = new Float32Array(16); for(let r=0;r<4;r++) for(let c=0;c<4;c++) o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3]; return o; }
 
 function frame(now){
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const mobile = window.innerWidth <= 820;
+  const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.35 : 1.75);
   const w = Math.max(1, Math.floor(canvas.clientWidth * dpr)), h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
   if(canvas.width !== w || canvas.height !== h){ canvas.width = w; canvas.height = h; }
   gl.viewport(0, 0, w, h); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -307,9 +338,19 @@ function frame(now){
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
     for (const sm of submeshes) {
       const hasTex = sm.tex_id >= 0 && glTexCache[sm.tex_id];
-      const e = hasTex ? glTexCache[sm.tex_id] : { diff: whiteTex, norm: flatNormTex };
+      const e = hasTex ? glTexCache[sm.tex_id] : { diff: whiteTex, norm: flatNormTex, clamped: false };
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, e.diff);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, e.norm);
+      if (hasTex && e.clamped !== !!sm.alpha_test) {
+        const wrap = sm.alpha_test ? gl.CLAMP_TO_EDGE : gl.REPEAT;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, e.norm);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+        e.clamped = !!sm.alpha_test;
+      } else {
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, e.norm);
+      }
       gl.uniform1f(gl.getUniformLocation(prog, "u_has_tex"), hasTex ? 1.0 : 0.0);
       gl.uniform1f(gl.getUniformLocation(prog, "u_alpha_test"), sm.alpha_test ? 1.0 : 0.0);
       gl.uniform1f(gl.getUniformLocation(prog, "u_double_sided"), sm.double_sided ? 1.0 : 0.0);
@@ -350,11 +391,11 @@ document.getElementById("dl-glb").addEventListener("click", () => {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `botanica_${sel.value}_LOD${activeLod}.glb`; a.click();
 });
 
-const resp = await fetch("./tree_wasm.wasm?v=0.8.3");
+const resp = await fetch("./tree_wasm.wasm?v=0.9.1");
 const inst = await WebAssembly.instantiate(await resp.arrayBuffer(), {});
 wasm = inst.instance.exports; mem = wasm.memory;
 const urlPreset = new URLSearchParams(location.search).get("preset");
-loadPreset(urlPreset && PRESETS.includes(urlPreset) ? urlPreset : "sakura");
+loadPreset(urlPreset && PRESETS.includes(urlPreset) ? urlPreset : "silver_birch");
 requestAnimationFrame(frame);
 </script>
 </body>

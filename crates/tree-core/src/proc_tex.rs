@@ -1065,8 +1065,11 @@ impl LeafCanvas {
         let w = self.w;
         let h = self.h;
 
-        // Global UV-wrap top/bottom bleed protection for all non-tileable alpha-cutout foliage/flower cards:
-        // Only engage when the perimeter is predominantly transparent (i.e. an alpha-cutout card, never a full opaque tile).
+        // Global UV-wrap & quad-edge clipping protection for ALL non-tileable alpha-cutout foliage cards:
+        // 1) If opaque foliage touches within 5px of ANY of the 4 borders (excluding petal_* maps which have
+        //    calibrated opaque_uv coordinates), softly scale the canvas inward by 6% so NO leaf tip is ever
+        //    guillotined flat against the quad edge!
+        // 2) Clear a 3px transparent perimeter on ALL 4 sides so bilinear filtering never wraps or bleeds.
         let mut border_sum = 0.0f32;
         let border_cnt = (w * 2 + h * 2).max(1) as f32;
         for x in 0..w {
@@ -1075,7 +1078,88 @@ impl LeafCanvas {
         for y in 0..h {
             border_sum += self.alpha[y * w] + self.alpha[y * w + (w - 1)];
         }
-        if (border_sum / border_cnt) < 0.50 && h >= 10 {
+        if (border_sum / border_cnt) < 0.50 && w >= 16 && h >= 16 {
+            let mut touches_edge = false;
+            let margin = 5usize;
+            for x in 0..w {
+                for y in 0..margin {
+                    if self.alpha[y * w + x] > 0.18 || self.alpha[(h - 1 - y) * w + x] > 0.18 {
+                        touches_edge = true;
+                        break;
+                    }
+                }
+                if touches_edge {
+                    break;
+                }
+            }
+            if !touches_edge {
+                for y in 0..h {
+                    for x in 0..margin {
+                        if self.alpha[y * w + x] > 0.18 || self.alpha[y * w + (w - 1 - x)] > 0.18 {
+                            touches_edge = true;
+                            break;
+                        }
+                    }
+                    if touches_edge {
+                        break;
+                    }
+                }
+            }
+            if touches_edge {
+                // Bilinearly inset by 5.5% around bottom-center stem anchor (0.5, 0.98) so twigs stay grounded
+                // while outer leaves pull cleanly inside the 0.03..0.97 safe margin!
+                let old_rgb = self.rgb.clone();
+                let old_a = self.alpha.clone();
+                let old_h = self.height.clone();
+                let old_r = self.rough.clone();
+                let old_t = self.trans.clone();
+                let inv_scale = 1.0f32 / 0.91f32;
+                let cx = (w as f32) * 0.5;
+                let cy = (h as f32) * 0.94;
+                for y in 0..h {
+                    let sy = (y as f32 - cy) * inv_scale + cy;
+                    for x in 0..w {
+                        let sx = (x as f32 - cx) * inv_scale + cx;
+                        let i = y * w + x;
+                        if sx < 0.0 || sx >= (w - 1) as f32 || sy < 0.0 || sy >= (h - 1) as f32 {
+                            self.alpha[i] = 0.0;
+                            self.height[i] = 0.5;
+                            continue;
+                        }
+                        let x0 = sx.floor() as usize;
+                        let y0 = sy.floor() as usize;
+                        let fx = sx - x0 as f32;
+                        let fy = sy - y0 as f32;
+                        let i00 = y0 * w + x0;
+                        let i10 = i00 + 1;
+                        let i01 = i00 + w;
+                        let i11 = i01 + 1;
+                        let w00 = (1.0 - fx) * (1.0 - fy);
+                        let w10 = fx * (1.0 - fy);
+                        let w01 = (1.0 - fx) * fy;
+                        let w11 = fx * fy;
+                        let a_val = old_a[i00] * w00 + old_a[i10] * w10 + old_a[i01] * w01 + old_a[i11] * w11;
+                        self.alpha[i] = a_val;
+                        if a_val > 1e-4 {
+                            let wa00 = old_a[i00] * w00;
+                            let wa10 = old_a[i10] * w10;
+                            let wa01 = old_a[i01] * w01;
+                            let wa11 = old_a[i11] * w11;
+                            let inv_wa = 1.0 / (wa00 + wa10 + wa01 + wa11).max(1e-5);
+                            for ch in 0..3 {
+                                self.rgb[i][ch] = (old_rgb[i00][ch] * wa00
+                                    + old_rgb[i10][ch] * wa10
+                                    + old_rgb[i01][ch] * wa01
+                                    + old_rgb[i11][ch] * wa11)
+                                    * inv_wa;
+                            }
+                        }
+                        self.height[i] = old_h[i00] * w00 + old_h[i10] * w10 + old_h[i01] * w01 + old_h[i11] * w11;
+                        self.rough[i] = old_r[i00] * w00 + old_r[i10] * w10 + old_r[i01] * w01 + old_r[i11] * w11;
+                        self.trans[i] = old_t[i00] * w00 + old_t[i10] * w10 + old_t[i01] * w01 + old_t[i11] * w11;
+                    }
+                }
+            }
             for x in 0..w {
                 for y in 0..3 {
                     self.alpha[y * w + x] = 0.0;
@@ -1083,6 +1167,14 @@ impl LeafCanvas {
                 }
                 self.alpha[3 * w + x] *= 0.5;
                 self.alpha[(h - 4) * w + x] *= 0.5;
+            }
+            for y in 0..h {
+                for x in 0..3 {
+                    self.alpha[y * w + x] = 0.0;
+                    self.alpha[y * w + (w - 1 - x)] = 0.0;
+                }
+                self.alpha[y * w + 3] *= 0.5;
+                self.alpha[y * w + (w - 4)] *= 0.5;
             }
         }
 

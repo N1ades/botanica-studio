@@ -330,16 +330,18 @@ pub fn preset_bamboo() -> TreeProject {
     p.trunks[0].bellow_freq = 12.0;
     p.trunks[0].position_randomize = 35.0;
     p.trunks[0].bark_color = [0.44, 0.58, 0.26];
-    p.branches[0].count = 16;
+    p.trunks[0].texture = proc_tex_set("proc://bark/bamboo_culm");
+    p.branches[0].count = 18;
     p.branches[0].length = 22.0;
-    p.branches[0].position_min = 45.0;
+    p.branches[0].position_min = 42.0;
     p.branches[0].position_max = 98.0;
-    p.branches[0].pitch = 40.0;
-    p.leaves[0].count = 220;
-    p.leaves[0].length = 26.0;
-    p.leaves[0].width = 14.0;
-    p.leaves[0].color_tint = [0.34, 0.56, 0.24];
-    p.leaves[0].texture = tex_set(&[r"Trees\samples Library\bamboo\bamboo leaf.png"], &[], &[], &[]);
+    p.branches[0].pitch = 42.0;
+    p.branches[0].texture = proc_tex_set("proc://bark/bamboo_culm");
+    p.leaves[0].count = 260;
+    p.leaves[0].length = 20.0;
+    p.leaves[0].width = 12.0;
+    p.leaves[0].color_tint = [0.34, 0.58, 0.22];
+    p.leaves[0].texture = proc_tex_set("proc://leaf/wisteria_pinnate");
     p
 }
 
@@ -354,7 +356,7 @@ pub fn preset_palm() -> TreeProject {
     p.trunks[0].bellow = 10.0;
     p.trunks[0].bellow_freq = 18.0;
     p.trunks[0].bark_color = [0.46, 0.36, 0.26];
-    p.trunks[0].texture = tex_set(&[r"Textures\Bark\palm01.png"], &[], &[], &[]);
+    p.trunks[0].texture = proc_tex_set("proc://bark/palm_ringed");
     p.branches[0].count = 0;
     p.leaves[0] = LeafGenerator::preset_frond(0);
     p.leaves[0].count = 16;
@@ -362,7 +364,7 @@ pub fn preset_palm() -> TreeProject {
     p.leaves[0].width = 36.0;
     p.leaves[0].bend = 55.0;
     p.leaves[0].color_tint = [0.28, 0.50, 0.20];
-    p.leaves[0].texture = tex_set(&[r"Trees\samples Library\curly palm\curly palm leaf.png", r"Textures\Leaves\leaf palm.png"], &[], &[], &[]);
+    p.leaves[0].texture = proc_tex_set("proc://leaf/palm_frond");
     p
 }
 

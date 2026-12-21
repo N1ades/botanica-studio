@@ -210,7 +210,7 @@ enum Commands {
         output: PathBuf,
         #[arg(long)]
         format: Option<String>,
-        #[arg(long)]
+        #[arg(long, alias = "impostor")]
         imposter: bool,
     },
 

@@ -426,7 +426,7 @@ pub fn preset_cucumber_vine() -> TreeProject {
     climber.start_pct = 4.0;
     climber.end_pct = 94.0;
     climber.leaves_per_vine = 22;
-    climber.leaf_size_m = 0.24;
+    climber.leaf_size_m = 0.14;
     climber.flowers_per_vine = 4;
     climber.flower_size_m = 0.08;
     climber.flower_style = FlowerStyle::Daisy;
@@ -927,14 +927,14 @@ pub fn preset_grape_vine() -> TreeProject {
 
     p.leaves[0] = LeafGenerator {
         name: "1) 5-Lobed Palmate Grape Leaves".into(),
-        count: 165,
+        count: 230,
         sides: 2,
-        segments: 3,
-        length: 22.0,
-        width: 22.0,
-        bend: 26.0,
-        fold: 18.0,
-        prune_overlap: 14.0,
+        segments: 2,
+        length: 13.0,
+        width: 13.0,
+        bend: 24.0,
+        fold: 16.0,
+        prune_overlap: 12.0,
         back_faces: BackFaceMode::CrossQuad,
         attachment: AttachmentTarget::Branch,
         position_min: 18.0,
@@ -958,7 +958,7 @@ pub fn preset_grape_vine() -> TreeProject {
     climber.start_pct = 12.0;
     climber.end_pct = 94.0;
     climber.leaves_per_vine = 16;
-    climber.leaf_size_m = 0.24;
+    climber.leaf_size_m = 0.14;
     climber.flowers_per_vine = 0;
     climber.stem_color = [0.34, 0.28, 0.18];
     climber.leaf_color = [0.26, 0.52, 0.18];

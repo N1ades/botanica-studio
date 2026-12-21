@@ -4,8 +4,8 @@
   "description": "Free, open-source native Rust 3D procedural plant, tree, flower, and crop studio.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#060a08",
-  "theme_color": "#10b981",
+  "background_color": "#080d0a",
+  "theme_color": "#a8f028",
   "icons": [
     { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
     { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
