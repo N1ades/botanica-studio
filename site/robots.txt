@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://botanica.nyades.dev/sitemap.xml

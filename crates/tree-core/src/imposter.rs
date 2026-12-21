@@ -168,10 +168,16 @@ pub fn bake_octahedral_imposter(
     normal_atlas.save(&normal_p).map_err(|e| format!("Save normal atlas failed: {e}"))?;
     depth_atlas.save(&depth_p).map_err(|e| format!("Save depth atlas failed: {e}"))?;
 
-    // Build 2-triangle centered octahedral billboard quad matching tree bounding sphere
+    // Build 2-triangle centered octahedral billboard quad matching tight vertex bounding sphere
     let center = source.bbox.center();
-    let sz = source.bbox.size();
-    let radius = (sz[0].hypot(sz[1]).hypot(sz[2]) * 0.5).max(0.25);
+    let mut max_r2 = 0.0_f32;
+    for sm in &source.submeshes {
+        for v in &sm.vertices {
+            let d = Vec3::from_array(v.pos) - center;
+            max_r2 = max_r2.max(d.length_squared());
+        }
+    }
+    let radius = max_r2.sqrt().max(0.25);
     let quad = build_oct_billboard_mesh(
         center,
         radius,

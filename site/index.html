@@ -1,0 +1,1338 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Botanica Studio — Free Open-Source 3D Procedural Plant, Tree &amp; Flora Studio (Rust)</title>
+  <meta name="description" content="Create 156 game-ready 3D trees, flowers, succulents, crops, and vines in under 1 ms. Free MIT open-source Rust studio with 87 procedural PBR sets, custom 1K–4K textures, single-file LOD0–LOD3 FBX/GLB, 8x8 Octahedral Impostors, and a 40-tool MCP server.">
+  <meta name="keywords" content="Botanica Studio, 3D tree generator, procedural plants, free SpeedTree alternative, VRChat foliage generator, Unity LODGroup FBX, Unreal Engine foliage vertex wind, Blender 3D flora, Octahedral Impostor baker, Rust 3D vegetation, MCP 3D tree generator">
+  <meta name="author" content="Nyades">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="theme-color" content="#050807">
+  <link rel="canonical" href="https://botanica.nyades.dev/">
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Botanica Studio">
+  <meta property="og:url" content="https://botanica.nyades.dev/">
+  <meta property="og:title" content="Botanica Studio — Game-Ready 3D Flora in Under a Millisecond">
+  <meta property="og:description" content="Free MIT open-source Rust 3D plant studio: 156 built-in species, single-file LOD0–LOD3 FBX &amp; GLB, 8x8 Octahedral Impostors, 1-Draw-Call PBR Atlases, and 40-tool MCP automation in a 6.6 MB portable ZIP.">
+  <meta property="og:image" content="https://botanica.nyades.dev/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Botanica Studio v0.8.0 — 156 game-ready 3D trees, flowers, succulents, and crops in under 1 ms">
+
+  <!-- Twitter / X -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Botanica Studio — Free Rust 3D Plant &amp; Tree Studio">
+  <meta name="twitter:description" content="156 procedural 3D species, 238 µs median builds, single-file LOD0–LOD3 FBX/GLB, 8x8 Octahedral Impostors, and 1-Draw-Call PBR Atlases. Free &amp; MIT open source.">
+  <meta name="twitter:image" content="https://botanica.nyades.dev/og-image.png">
+
+  <!-- Icons & Manifest -->
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="manifest" href="site.webmanifest">
+
+  <!-- Editorial & Technical Fonts: Fraunces + Inter + JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..600;1,9..144,400..500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="styles.css?v=0.8.6">
+
+  <!-- Structured Data (SoftwareApplication + FAQPage) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Botanica Studio",
+        "alternateName": "Botanica Studio v0.8.0",
+        "applicationCategory": "DesignApplication",
+        "applicationSubCategory": "3D Vegetation & Botanical Modeling",
+        "operatingSystem": "Windows 10, Windows 11, macOS (Cargo source), Linux (Cargo source), WebAssembly",
+        "softwareVersion": "0.8.0",
+        "fileSize": "6.6MB",
+        "license": "https://opensource.org/licenses/MIT",
+        "isAccessibleForFree": true,
+        "url": "https://botanica.nyades.dev/",
+        "downloadUrl": "https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Studio-v0.8.0-windows-x64.zip",
+        "codeRepository": "https://github.com/N1ades/botanica-studio",
+        "image": "https://botanica.nyades.dev/og-image.png",
+        "screenshot": "https://botanica.nyades.dev/assets/ui-studio-dark.webp",
+        "description": "Free, MIT open-source native Rust 3D procedural plant, tree, flower, succulent, vine, and crop studio with 156 built-in species, 87 procedural PBR sets plus custom 1K-4K textures, transferred spherical foliage normals, single-file LOD0-LOD3 Binary FBX 7.4 and embedded GLB exports, 8x8 Octahedral Impostors, and a 40-tool native stdio MCP server.",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "author": { "@type": "Organization", "name": "Nyades", "url": "https://nyades.dev/" },
+        "featureList": [
+          "156 built-in botanical species across 8 families and 14 Biome Packs",
+          "87 zero-asset 512x512 procedural PBR texture sets plus custom 1K-4K texture import and 4K 1-Draw-Call atlas baking",
+          "Transferred spherical crown normals on foliage cards and 8-pass mipmap edge-bleed alpha dilation",
+          "Sub-millisecond Rust generation (238.4 us median build across all 156 species)",
+          "Single-file LOD0-LOD3 Binary FBX 7.4 and embedded-texture glTF 2.0 (.glb) export",
+          "8x8 Octahedral Hemisphere Impostor baker and Lightmap UV2 generator",
+          "Documented COLOR_0 wind vertex-color packing for Unity Nature/URP, Unreal 5 Foliage Vertex Wind, VRChat PC Poiyomi, VRChat Quest Mobile, and Godot 4",
+          "40-tool native stdio MCP server with live GUI hot-sync",
+          "1:1 Tree It samples Library compatibility with persistent left-panel browser"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Is Botanica Studio truly free for commercial games, BOOTH assets, and VRChat worlds?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. The Botanica Studio engine, all 156 built-in procedural species, and all 87 procedural PBR texture sets are MIT-licensed with zero royalties or subscriptions. Optional legacy Tree It .tre sample files loaded from the Samples dock remain CC-BY 4.0 and are clearly badged in the UI."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Are exports limited to 512px textures, or can I bake 2K/4K atlases and import custom textures?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "You are not capped at 512px. Built-in procedural PBR sets synthesize at 512x512 with zero external files so the app stays 6.6 MB, and you can import any custom 1K, 2K, or 4K diffuse, normal, roughness, and translucency textures or pack 1-Draw-Call PBR Atlases up to 4096x4096."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do COLOR_0 wind shaders, spherical foliage normals, and octahedral impostors wire into engines?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Botanica Studio transfers smooth spherical crown normals onto foliage cards so canopies shade volumetrically, packs COLOR_0 (R = phase, G = sway, B = flutter, A = baked SAH BVH Vertex AO), and provides copy-paste Unity URP/VRChat HLSL, Unreal 5 Foliage Vertex Wind, and Godot 4 shader snippets directly in Section 04."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I inspect real exported FBX, GLB, LODs, and Octahedral Impostors before running the app?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Download the free 14.4 MB Botanica Sample Pack ZIP directly from GitHub Releases to inspect a real Sakura Binary FBX 7.4 LODGroup, embedded Monstera GLB, LOD0-LOD3 meshes, 1-Draw-Call 1024px PBR Atlas, and 8x8 Octahedral Impostor maps inside Unity, Unreal, or Blender."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do macOS and Linux builds work, and why is the Windows binary unsigned?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "The entire Rust workspace compiles cleanly from source via cargo build --release --workspace on macOS, Linux, and Windows in under a minute. The Windows portable ZIP is built openly on GitHub Actions CI with a published SHA-256 checksum; because the open-source binary is unsigned, Windows SmartScreen asks for confirmation on first run."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How much manual artistic control do I have beyond presets?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Every species is a live editable graph: draw, prune, and bend individual limbs directly in 3D, shape taper and droop curves, grow crowns around 3D wall/roof colliders with Space Colonization, evolve 9 sibling variants in Breed 3x3, or push live straight to Blender 4.2-5.2 Cycles."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <div class="page-wrap">
+    <!-- Floating Glass Header -->
+    <header class="site-header">
+      <div class="container">
+        <div class="nav-shell">
+          <a class="brand" href="#top" aria-label="Botanica Studio home">
+            <img class="brand-mark" src="favicon.svg" alt="" width="28" height="28">
+            <span class="brand-name">Botanica Studio</span>
+            <span class="brand-ver">v0.8.0</span>
+          </a>
+
+          <nav class="nav-links" aria-label="Primary navigation">
+            <a href="#why">Why Botanica</a>
+            <a href="#species">156 Species</a>
+            <a href="#playground">Live 3D</a>
+            <a href="#pipeline">Pipeline Proof</a>
+            <a href="#automation">CLI &amp; MCP</a>
+            <a href="#faq">FAQ</a>
+          </nav>
+
+          <div class="nav-actions">
+            <a class="btn btn-ghost" href="https://github.com/N1ades/botanica-studio" target="_blank" rel="noopener">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .96-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+              GitHub
+            </a>
+            <a class="btn btn-primary btn-sm nav-cta-desktop" href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Studio-v0.8.0-windows-x64.zip">
+              Download Free
+            </a>
+            <a class="btn btn-glass btn-sm nav-cta-mobile" href="#download">
+              Get App
+            </a>
+            <button id="mobile-menu-btn" class="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-nav">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile navigation">
+          <a href="#why">Why Botanica</a>
+          <a href="#species">156 Species Catalog</a>
+          <a href="#playground">Live 3D Playground (WASM)</a>
+          <a href="#pipeline">Baked Pipeline Proof</a>
+          <a href="#automation">CLI &amp; 40-Tool MCP</a>
+          <a href="#download">Download v0.8.0</a>
+          <a href="https://github.com/N1ades/botanica-studio" target="_blank" rel="noopener">GitHub Repository →</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <!-- ── 1. Editorial Asymmetric Hero + Interactive Draggable PBR | Wireframe Curtain ── -->
+      <section id="top" class="hero">
+        <div class="container">
+          <div class="hero-grid">
+            <div>
+              <div class="eyebrow">
+                <span class="eyebrow-dot" aria-hidden="true"></span>
+                FREE MIT OPEN SOURCE · 6.6 MB · ZERO TELEMETRY
+              </div>
+
+              <h1>Game-ready 3D flora<br><em>in under a millisecond.</em></h1>
+
+              <p class="hero-lead">
+                A clean-room Rust 3D foliage studio with <strong>156 species</strong>, 87 procedural PBR sets plus custom 1K–4K maps, and 1-click export to <strong>Unity, Unreal 5, Blender, Godot &amp; VRChat</strong>.
+              </p>
+
+              <div class="hero-ctas">
+                <a class="btn btn-primary btn-lg hero-cta-dl" href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Studio-v0.8.0-windows-x64.zip">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16"/></svg>
+                  Download for Windows
+                  <span class="btn-sub">6.6 MB ZIP</span>
+                </a>
+                <a class="btn btn-glass btn-lg hero-cta-live" href="#playground">
+                  Try Live 3D in Browser
+                </a>
+              </div>
+
+              <div class="hero-meta-row">
+                <span class="hero-meta-item">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+                  MIT Open Source
+                </span>
+                <span class="hero-meta-item">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+                  SHA-256 · Mac/Linux Cargo
+                </span>
+                <a class="hero-meta-link" href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Sample-Pack-v0.8.0.zip">
+                  Inspect 14.4 MB Sample Pack →
+                </a>
+              </div>
+
+              <div class="hero-proof-strip" aria-label="Core studio metrics">
+                <div class="proof-cell">
+                  <div class="proof-val">238<span> µs</span></div>
+                  <div class="proof-lbl">Median 3D build</div>
+                </div>
+                <div class="proof-cell">
+                  <div class="proof-val">156</div>
+                  <div class="proof-lbl">Species &amp; 14 Biomes</div>
+                </div>
+                <div class="proof-cell">
+                  <div class="proof-val">1<span> DC</span></div>
+                  <div class="proof-lbl">Draw-Call Atlas · LOD0–3</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Interactive Showcase: Default = Draggable PBR | Wireframe Split Sakura! -->
+            <div class="hero-stage-card">
+              <div class="stage-top-bar">
+                <div class="stage-pills" role="tablist" aria-label="Studio preview selector">
+                  <button class="stage-pill is-active" type="button" role="tab" aria-selected="true" data-hero-mode="split">PBR | Wire</button>
+                  <button class="stage-pill" type="button" role="tab" aria-selected="false" data-hero-mode="engine">In-Engine</button>
+                  <button class="stage-pill" type="button" role="tab" aria-selected="false" data-hero-mode="studio">Studio UI</button>
+                  <button class="stage-pill" type="button" role="tab" aria-selected="false" data-hero-mode="lods">LOD0–3</button>
+                </div>
+                <span class="stage-live-tag">v0.8.0 · OpenGL 3.3</span>
+              </div>
+
+              <div id="hero-stage-viewport" class="stage-viewport">
+                <!-- Interactive A/B Drag Curtain (Tab 1 Default) -->
+                <div id="hero-compare" class="hero-compare" style="--split:54%;" aria-label="Drag to compare PBR shading and wireframe topology">
+                  <img class="hero-compare-img" src="assets/hero-sakura-pbr.webp" alt="Japanese Sakura 3D tree rendered with 512px procedural PBR bark and blossom textures" width="1380" height="860" fetchpriority="high">
+                  <img class="hero-compare-img hero-compare-wire" src="assets/hero-sakura-wire.webp" alt="Japanese Sakura wireframe triangle topology overlay" width="1380" height="860" fetchpriority="high">
+                  <div class="hero-compare-line" aria-hidden="true"></div>
+                  <div class="hero-compare-knob" aria-hidden="true">↔</div>
+                  <span class="hero-compare-tag is-left"><span class="tag-desktop">PBR · 512px Procedural</span><span class="tag-mobile">PBR · 512px</span></span>
+                  <span class="hero-compare-tag is-right"><span class="tag-desktop">Wireframe · 11,420 tris</span><span class="tag-mobile">Wire · 11.4k</span></span>
+                  <span class="hero-compare-hint">Drag curtain ↔</span>
+                </div>
+
+                <!-- Static High-DPI Stage Image (Tabs 2–4) -->
+                <img
+                  id="hero-stage-img"
+                  class="stage-static-img"
+                  src="assets/ui-studio-dark.webp"
+                  alt="Botanica Studio v0.8.0 Obsidian-Emerald Liquid Glass viewport showing Alpine Spruce meeting VRChat Good budget"
+                  width="1380"
+                  height="860"
+                  hidden
+                >
+
+                <button id="hero-zoom-btn" class="stage-zoom-float" type="button" aria-label="Inspect full resolution image">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35M11 8v6M8 11h6"/></svg>
+                  Inspect
+                </button>
+              </div>
+
+              <div class="stage-caption-bar">
+                <span id="hero-stage-caption" class="stage-caption-text">Japanese Sakura · 11,420 tris · packs 6 raw DC → 1 DC Atlas (3.95 MB BC7 VRAM)</span>
+                <span id="hero-stage-badge" class="stage-caption-badge">0.51 ms native</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── Borderless Hairline 6-Engine Compatibility Rail ── -->
+      <section class="engine-band" aria-label="Supported game engines and export formats">
+        <div class="container">
+          <div class="engine-rail">
+            <span class="engine-label">Drop-in exports &amp; live engine bridges</span>
+            <div class="engine-logos">
+              <span class="engine-chip">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"/></svg>
+                Unity LODGroup
+              </span>
+              <span class="engine-chip">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 8v6a3 3 0 0 0 6 0V8"/></svg>
+                Unreal 5 Wind
+              </span>
+              <span class="engine-chip">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="13" cy="13" r="6"/><circle cx="13" cy="13" r="2"/><path d="M3 13h4M6 7l4 3"/></svg>
+                Blender 4.2–5.2
+              </span>
+              <span class="engine-chip">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="4"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/></svg>
+                VRChat PC &amp; Quest
+              </span>
+              <span class="engine-chip">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/></svg>
+                Godot 4 Spatial
+              </span>
+              <span class="engine-chip">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+                FBX 7.4 &amp; GLB
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 2. Why Creators Switch + Fair Comparison Table ── -->
+      <section id="why" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker">01 · Why creators switch</div>
+              <h2 class="section-title">End 3D foliage friction <em>with native Rust.</em></h2>
+            </div>
+            <p class="section-desc">
+              Stop paying monthly foliage subscriptions or hand-fixing draw-call spikes. Botanica Studio packs procedural species, 3D sculpting, spherical leaf normals, LODs, atlases, and impostors into one portable binary.
+            </p>
+          </div>
+
+          <div class="compare-grid">
+            <article class="glass-card">
+              <div class="card-top-row">
+                <div class="card-icon" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                </div>
+                <span class="card-stat-pill">$0 Forever · MIT</span>
+              </div>
+              <div class="compare-replaces">Replaces $19/mo subscriptions &amp; license daemons</div>
+              <h3>Zero-Telemetry Portable Binary</h3>
+              <p>Unzip and run offline with zero accounts. Ships with 87 built-in 512px procedural PBR sets (8-pass mipmap edge-bleed) plus full custom 1K–4K texture import and 4K atlas baking.</p>
+            </article>
+
+            <article class="glass-card">
+              <div class="card-top-row">
+                <div class="card-icon" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                </div>
+                <span class="card-stat-pill">4K Atlas + UV2</span>
+              </div>
+              <div class="compare-replaces">Replaces manual LODs &amp; draw-call bottlenecks</div>
+              <h3>Single-File LODs &amp; 1-DC Atlases</h3>
+              <p>Export Binary FBX 7.4 or embedded GLB with LOD0–LOD3 thinning, 8×8 Octahedral Impostors, Lightmap UV2, transferred spherical crown normals, and COLOR_0 vertex wind.</p>
+            </article>
+
+            <article class="glass-card">
+              <div class="card-top-row">
+                <div class="card-icon" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                </div>
+                <span class="card-stat-pill">40 MCP Tools</span>
+              </div>
+              <div class="compare-replaces">Replaces laggy viewports &amp; rigid presets</div>
+              <h3>Direct 3D Sculpt + AI Automation</h3>
+              <p>Draw, prune, and bend hero branches directly in 3D, grow crowns around world obstacles via Space Colonization, or script full Biome Packs via CLI and 40 native stdio MCP tools.</p>
+            </article>
+          </div>
+
+          <!-- Mobile-only Head-to-Head Competitor Toggle -->
+          <div class="mobile-cmp-toggle" role="group" aria-label="Compare Botanica Studio against">
+            <button class="mobile-cmp-btn is-active" type="button" data-cmp="speedtree">vs SpeedTree Indie</button>
+            <button class="mobile-cmp-btn" type="button" data-cmp="treeit">vs Legacy Tree It</button>
+          </div>
+
+          <div class="compare-table-wrap">
+            <table id="compare-table" class="compare-table" data-mobile-vs="speedtree">
+              <thead>
+                <tr>
+                  <th>Production Capability</th>
+                  <th class="col-botanica">Botanica Studio v0.8</th>
+                  <th>SpeedTree Indie</th>
+                  <th>Legacy Tree It</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Price &amp; Commercial License</td>
+                  <td class="col-botanica" data-label="Botanica Studio v0.8"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>Free forever · MIT Open Source</span></span></td>
+                  <td class="col-speedtree" data-label="SpeedTree Indie"><span class="cell-flex"><span class="cell-glyph g-paid">$</span><span>$19 / month subscription</span></span></td>
+                  <td class="col-treeit" data-label="Legacy Tree It"><span class="cell-flex"><span class="cell-glyph g-ok">✓</span><span>Freeware (closed source)</span></span></td>
+                </tr>
+                <tr>
+                  <td>Built-In Species &amp; Texture Library</td>
+                  <td class="col-botanica" data-label="Botanica Studio v0.8"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>156 procedural species · 87 PBR sets + custom 1K–4K</span></span></td>
+                  <td class="col-speedtree" data-label="SpeedTree Indie"><span class="cell-flex"><span class="cell-glyph g-paid">$</span><span>Paid photogrammetry &amp; scan add-ons</span></span></td>
+                  <td class="col-treeit" data-label="Legacy Tree It"><span class="cell-flex"><span class="cell-glyph g-ok">✓</span><span>46 CC-BY samples (1:1 supported in Botanica)</span></span></td>
+                </tr>
+                <tr>
+                  <td>Single-File LODGroup &amp; 8×8 Impostor</td>
+                  <td class="col-botanica" data-label="Botanica Studio v0.8"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>Built-in FBX 7.4, GLB &amp; Octahedral Baker</span></span></td>
+                  <td class="col-speedtree" data-label="SpeedTree Indie"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>Supported (FBX / USD / Impostor)</span></span></td>
+                  <td class="col-treeit" data-label="Legacy Tree It"><span class="cell-flex"><span class="cell-glyph g-no">–</span><span>Manual separate exports</span></span></td>
+                </tr>
+                <tr>
+                  <td>1-Draw-Call PBR Atlas &amp; Lightmap UV2</td>
+                  <td class="col-botanica" data-label="Botanica Studio v0.8"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>1-click 4K packer + 2-DC bark split + UV2</span></span></td>
+                  <td class="col-speedtree" data-label="SpeedTree Indie"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>Atlas export &amp; lightmap UVs supported</span></span></td>
+                  <td class="col-treeit" data-label="Legacy Tree It"><span class="cell-flex"><span class="cell-glyph g-no">–</span><span>Not included</span></span></td>
+                </tr>
+                <tr>
+                  <td>Wind Vertex Export (COLOR_0 R/G/B/A)</td>
+                  <td class="col-botanica" data-label="Botanica Studio v0.8"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>Unity, UE5 Vertex Wind, VRChat &amp; Godot</span></span></td>
+                  <td class="col-speedtree" data-label="SpeedTree Indie"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>SpeedTree SDK / Pivot Painter 2.0</span></span></td>
+                  <td class="col-treeit" data-label="Legacy Tree It"><span class="cell-flex"><span class="cell-glyph g-no">–</span><span>Basic vertex wind only</span></span></td>
+                </tr>
+                <tr>
+                  <td>CLI, 40-Tool MCP &amp; Browser WASM</td>
+                  <td class="col-botanica" data-label="Botanica Studio v0.8"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>Native CLI + MCP + 1.5 MB PBR WASM</span></span></td>
+                  <td class="col-speedtree" data-label="SpeedTree Indie"><span class="cell-flex"><span class="cell-glyph g-paid">$</span><span>Enterprise tier only</span></span></td>
+                  <td class="col-treeit" data-label="Legacy Tree It"><span class="cell-flex"><span class="cell-glyph g-no">–</span><span>GUI only</span></span></td>
+                </tr>
+                <tr>
+                  <td>Packaging &amp; OS Support</td>
+                  <td class="col-botanica" data-label="Botanica Studio v0.8"><span class="cell-flex"><span class="cell-glyph g-ok">✓</span><span>6.6 MB Win portable ZIP · Cargo src Mac/Linux</span></span></td>
+                  <td class="col-speedtree" data-label="SpeedTree Indie"><span class="cell-flex"><span class="cell-glyph g-win">✓</span><span>Win / macOS / Linux native installers (1.5 GB+)</span></span></td>
+                  <td class="col-treeit" data-label="Legacy Tree It"><span class="cell-flex"><span class="cell-glyph g-no">–</span><span>Windows x86 only</span></span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p class="license-note">
+            <strong>Clear commercial licensing:</strong> The Botanica Studio engine, all 156 procedural species, and all 87 built-in procedural PBR sets are MIT-licensed for unrestricted commercial use. Optional legacy Tree It <code>.tre</code> samples are CC-BY 4.0 and clearly badged inside the Samples dock.
+          </p>
+        </div>
+      </section>
+
+      <!-- ── 3. Obsidian-Emerald Herbarium Catalog + Searchable 156 Directory + Cohesive Workflow Strip ── -->
+      <section id="species" class="section">
+        <div class="container">
+          <div class="section-head is-centered">
+            <div class="section-kicker">02 · Botanical Catalog</div>
+            <h2 class="section-title">156 species, from forest canopies <em>to macro blooms.</em></h2>
+            <p class="section-desc">
+              Captured directly from Botanica Studio's OpenGL 3.3 GPU renderer with exact live-verified triangle and raw draw-call counts (pack any species to <strong>1 DC</strong> via Atlas Baker). Click any specimen to zoom, or click <strong>Load in 3D →</strong>.
+            </p>
+          </div>
+
+          <div class="filter-bar" role="group" aria-label="Filter botanical showcase by family">
+            <button class="filter-pill is-active" type="button" aria-pressed="true" data-cat="all">Curated Showcase (16)</button>
+            <button class="filter-pill" type="button" aria-pressed="false" data-cat="trees">Trees &amp; Bonsai (7)</button>
+            <button class="filter-pill" type="button" aria-pressed="false" data-cat="flowers">Flowers &amp; Corollas (4)</button>
+            <button class="filter-pill" type="button" aria-pressed="false" data-cat="succulents">Plants &amp; Succulents (3)</button>
+            <button class="filter-pill" type="button" aria-pressed="false" data-cat="crops">Crops &amp; Fungi (2)</button>
+            <button id="filter-browse-156" class="filter-pill" type="button" style="border-style:dashed;">Search All 156 ▾</button>
+          </div>
+
+          <div class="species-grid">
+            <!-- DEFAULT 8 HIGHEST-FIDELITY SINGLE-LINE FLAGSHIPS -->
+            <figure class="specimen-card" data-cat="trees" data-flagship="1">
+              <div class="specimen-media">
+                <img src="assets/hb-sakura.webp" alt="Botanica Studio Japanese Sakura cherry blossom tree render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Japanese Sakura</span><span class="specimen-rank">Hero Asset</span></div>
+                  <span class="specimen-meta">Lenticel bark · multi-blossom clusters</span>
+                </div>
+                <div class="specimen-foot"><span>11,420 tris · 6 raw DC</span><button class="specimen-try" type="button" data-preset="sakura">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="trees" data-flagship="1">
+              <div class="specimen-media">
+                <img src="assets/hb-autumn-maple.webp" alt="Botanica Studio Autumn Maple crimson tree render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Autumn Maple</span><span class="specimen-rank">Hero Asset</span></div>
+                  <span class="specimen-meta">Palmate crimson canopy · buttress roots</span>
+                </div>
+                <div class="specimen-foot"><span>12,512 tris · 6 raw DC</span><button class="specimen-try" type="button" data-preset="autumn_maple">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="trees" data-flagship="1">
+              <div class="specimen-media">
+                <img src="assets/hb-olive.webp" alt="Botanica Studio Ancient Olive tree render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Ancient Olive</span><span class="specimen-rank">Hero Asset</span></div>
+                  <span class="specimen-meta">Gnarled twisted bole · silver-olive canopy</span>
+                </div>
+                <div class="specimen-foot"><span>13,005 tris · 6 raw DC</span><button class="specimen-try" type="button" data-preset="olive_tree">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="trees" data-flagship="1">
+              <div class="specimen-media">
+                <img src="assets/hb-spruce.webp" alt="Botanica Studio Alpine Spruce conifer tree render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Alpine Spruce</span><span class="specimen-rank">PC Ready</span></div>
+                  <span class="specimen-meta">Whorled conifer boughs · tapered needles</span>
+                </div>
+                <div class="specimen-foot"><span>7,652 tris · 3 raw DC</span><button class="specimen-try" type="button" data-preset="spruce">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="trees" data-flagship="1">
+              <div class="specimen-media">
+                <img src="assets/hb-wisteria.webp" alt="Botanica Studio Weeping Wisteria hanging vine tree render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Weeping Wisteria</span><span class="specimen-rank">Hero Asset</span></div>
+                  <span class="specimen-meta">Cascading lilac racemes · vine generator</span>
+                </div>
+                <div class="specimen-foot"><span>17,176 tris · 9 raw DC</span><button class="specimen-try" type="button" data-preset="wisteria_tree">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="flowers" data-flagship="1">
+              <div class="specimen-media">
+                <img src="assets/hb-sunflower.webp" alt="Botanica Studio Giant Sunflower render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Giant Sunflower</span><span class="specimen-rank is-macro">Macro 3D</span></div>
+                  <span class="specimen-meta">Fibonacci seed disc · ochre pollen ring</span>
+                </div>
+                <div class="specimen-foot"><span>53,917 tris · 5 raw DC</span><button class="specimen-try" type="button" data-preset="sunflower">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="flowers" data-flagship="1">
+              <div class="specimen-media">
+                <img src="assets/hb-rose.webp" alt="Botanica Studio Hybrid Tea Rose 3D corolla render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Hybrid Tea Rose</span><span class="specimen-rank is-macro">Macro 3D</span></div>
+                  <span class="specimen-meta">Multi-tier spiral petals · serrated leaves</span>
+                </div>
+                <div class="specimen-foot"><span>42,882 tris · 6 raw DC</span><button class="specimen-try" type="button" data-preset="red_rose">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="flowers" data-flagship="1">
+              <div class="specimen-media">
+                <img src="assets/hb-iris.webp" alt="Botanica Studio Royal Bearded Iris render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Royal Bearded Iris</span><span class="specimen-rank">PC Ready</span></div>
+                  <span class="specimen-meta">Sculpted violet falls · sword leaf fan</span>
+                </div>
+                <div class="specimen-foot"><span>5,430 tris · 3 raw DC</span><button class="specimen-try" type="button" data-preset="bearded_iris">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <!-- EXPANDABLE 8 ADDITIONAL CURATED SPECIMENS -->
+            <figure class="specimen-card" data-cat="trees" data-extra="1" hidden>
+              <div class="specimen-media">
+                <img src="assets/hb-ginkgo.webp" alt="Botanica Studio Golden Ginkgo autumn tree render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Golden Ginkgo</span><span class="specimen-rank">Hero Asset</span></div>
+                  <span class="specimen-meta">Luminous autumn-gold bilobed fan leaves</span>
+                </div>
+                <div class="specimen-foot"><span>13,484 tris · 5 raw DC</span><button class="specimen-try" type="button" data-preset="ginkgo_biloba">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="trees" data-extra="1" hidden>
+              <div class="specimen-media">
+                <img src="assets/hb-bonsai.webp" alt="Botanica Studio Japanese Bonsai sculpted tree render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Japanese Bonsai</span><span class="specimen-rank">PC Ready</span></div>
+                  <span class="specimen-meta">Wind-swept foliage pads · flared nebari</span>
+                </div>
+                <div class="specimen-foot"><span>6,500 tris · 5 raw DC</span><button class="specimen-try" type="button" data-preset="bonsai">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="flowers" data-extra="1" hidden>
+              <div class="specimen-media">
+                <img src="assets/hb-orchid.webp" alt="Botanica Studio Phalaenopsis Orchid render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Phalaenopsis Orchid</span><span class="specimen-rank is-macro">Macro 3D</span></div>
+                  <span class="specimen-meta">Hooded 3D labellum · arched raceme</span>
+                </div>
+                <div class="specimen-foot"><span>16,644 tris · 5 raw DC</span><button class="specimen-try" type="button" data-preset="orchid">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="succulents" data-extra="1" hidden>
+              <div class="specimen-media">
+                <img src="assets/hb-echeveria.webp" alt="Botanica Studio Echeveria Rosette succulent render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Echeveria Rosette</span><span class="specimen-rank is-macro">Macro 3D</span></div>
+                  <span class="specimen-meta">Golden-angle 137.5° · powdery farina wax</span>
+                </div>
+                <div class="specimen-foot"><span>135,476 tris · LOD1–3</span><button class="specimen-try" type="button" data-preset="echeveria">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="succulents" data-extra="1" hidden>
+              <div class="specimen-media">
+                <img src="assets/hb-monstera.webp" alt="Botanica Studio Monstera Deliciosa fenestrated leaf render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Monstera Deliciosa</span><span class="specimen-rank">Quest Ready</span></div>
+                  <span class="specimen-meta">Fenestrated blades · waxy tropical sheen</span>
+                </div>
+                <div class="specimen-foot"><span>3,542 tris · 5 raw DC</span><button class="specimen-try" type="button" data-preset="monstera">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="succulents" data-extra="1" hidden>
+              <div class="specimen-media">
+                <img src="assets/hb-barrel.webp" alt="Botanica Studio Golden Barrel Cactus render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Barrel Cactus</span><span class="specimen-rank">Quest Ready</span></div>
+                  <span class="specimen-meta">22-ribbed globe · crown areole wool tuft</span>
+                </div>
+                <div class="specimen-foot"><span>3,380 tris · 4 raw DC</span><button class="specimen-try" type="button" data-preset="barrel_cactus">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="crops" data-extra="1" hidden>
+              <div class="specimen-media">
+                <img src="assets/hb-tomato.webp" alt="Botanica Studio Heirloom Tomato plant render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Heirloom Tomato</span><span class="specimen-rank is-macro">Macro 3D</span></div>
+                  <span class="specimen-meta">5-star calyx fruit trusses · pinnate leaves</span>
+                </div>
+                <div class="specimen-foot"><span>67,154 tris · LOD1–3</span><button class="specimen-try" type="button" data-preset="tomato_plant">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+
+            <figure class="specimen-card" data-cat="crops" data-extra="1" hidden>
+              <div class="specimen-media">
+                <img src="assets/hb-amanita.webp" alt="Botanica Studio Fly Agaric woodland mushroom cluster render" width="768" height="768" loading="lazy">
+              </div>
+              <figcaption class="specimen-body">
+                <div>
+                  <div class="specimen-top"><span class="specimen-name">Fly Agaric Cluster</span><span class="specimen-rank is-macro">Macro 3D</span></div>
+                  <span class="specimen-meta">Sculpted hero caps · decimate via LOD1–3</span>
+                </div>
+                <div class="specimen-foot"><span>29,140 tris · 3 raw DC</span><button class="specimen-try" type="button" data-preset="fly_agaric_cluster">Load in 3D →</button></div>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="species-more-wrap">
+            <button id="toggle-more-species" class="btn btn-glass btn-sm" type="button" aria-expanded="false">
+              Show all 16 curated specimens ↓
+            </button>
+            <button id="toggle-all-156" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">
+              Search all 156 species →
+            </button>
+          </div>
+
+          <!-- Inline Searchable 156-Species Directory Drawer -->
+          <div id="dir-drawer" class="dir-drawer" hidden>
+            <div class="dir-head">
+              <input id="dir-search" class="dir-search" type="search" placeholder="Search all 156 built-in species (e.g. maple, palm, fern, orchid, cactus, tomato)..." aria-label="Search all 156 species">
+              <span id="dir-count" class="dir-count">156 species — click any to load in Live 3D</span>
+            </div>
+            <div id="dir-grid" class="dir-grid"></div>
+          </div>
+
+          <!-- Sunlit In-Engine Woodland Proof + Focused 2-Up Technical Strip -->
+          <div class="env-strip">
+            <div class="env-strip-head">
+              <span class="env-strip-title">Sunlit in-engine environment &amp; topology proof</span>
+              <span class="env-strip-sub">Unedited real-time renders from exported Botanica v0.8.0 .GLB meshes — click to inspect full resolution</span>
+            </div>
+
+            <figure class="env-hero-card" data-lightbox-cap="Unretouched Blender 5.0 EEVEE real-time sunlit clearing rendered directly from 9 exported Botanica Studio v0.8.0 .GLB species (Sakura, Autumn Maple, Golden Ginkgo, Wisteria, Olive, Spruce, Oak, Ferns, Blood Grass &amp; Meadow Grass)">
+              <div class="env-hero-media">
+                <img src="assets/engine-eevee-woodland.webp" alt="Sunlit golden-hour multi-species woodland clearing rendered in real-time Blender 5.0 EEVEE directly from exported Botanica Studio GLB meshes" width="1600" height="900" loading="lazy">
+                <span class="env-hero-badge">Real-Time Engine · Blender 5.0 EEVEE</span>
+              </div>
+              <figcaption>
+                <span><strong>Sunlit Woodland Clearing</strong> — 9 exported Botanica .GLB species with real-time shadows &amp; COLOR_0 AO</span>
+                <span>512px embedded PBR · 0 manual edits</span>
+              </figcaption>
+            </figure>
+
+            <div class="env-grid">
+              <figure class="env-card" data-lightbox-cap="Measured Sakura LOD0 -> LOD1 -> LOD2 -> LOD3 visual silhouette retention (11,420 -> 4,525 -> 2,214 -> 1,523 tris in live WASM)">
+                <div class="env-card-media">
+                  <img src="assets/proof-lod-ladder.webp?v=6" alt="Visual LOD0 to LOD3 Sakura silhouette reduction proof from 11,420 down to 1,523 triangles" width="1380" height="860" loading="lazy">
+                </div>
+                <figcaption>
+                  <span>Visual LOD0 → LOD3 Silhouette</span>
+                  <span>11,420 → 1,523 tris</span>
+                </figcaption>
+              </figure>
+              <figure class="env-card" data-lightbox-cap="Botanica Studio v0.8.0 Desktop App — Obsidian-Emerald Liquid Glass workspace with direct 3D Draw/Prune/Bend sculpting toolbar, live curvature splines, and real-time VRChat PC Good telemetry (7,652 tris · 3 DC · 0.40 ms)">
+                <div class="env-card-media">
+                  <img src="assets/ui-studio-dark.webp" alt="Botanica Studio v0.8.0 Desktop Application UI showing 3D viewport, sculpting toolbar, procedural curve editor, and VRChat PC Good budget readout" width="1380" height="860" loading="lazy">
+                </div>
+                <figcaption>
+                  <span>Desktop Studio UI · Sculpt &amp; Curves</span>
+                  <span>VRChat Good · 0.40 ms</span>
+                </figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- Borderless Editorial Hairline Band for Interactive 14 Biome Packs -->
+          <div class="biomes-ribbon">
+            <div class="biomes-header">
+              <span class="biomes-title">14 Cohesive Multi-Species Biome Packs — click any biome to inspect species &amp; CLI export</span>
+              <span class="biomes-note">Trees (41) · Tropical (14) · Bushes (16) · Grasses (17) · Flowers (27) · Plants (18) · Vines (5) · Crops (18) = 156</span>
+            </div>
+            <div class="biomes-list" role="group" aria-label="Interactive biome packs">
+              <button class="biome-pill is-active" type="button" data-biome="japanese_garden">Japanese Garden</button>
+              <button class="biome-pill" type="button" data-biome="temperate_forest">Temperate Forest</button>
+              <button class="biome-pill" type="button" data-biome="botanical_conservatory">Botanical Conservatory</button>
+              <button class="biome-pill" type="button" data-biome="english_cottage">English Cottage Garden</button>
+              <button class="biome-pill" type="button" data-biome="mediterranean_orchard">Mediterranean Orchard</button>
+              <button class="biome-pill" type="button" data-biome="desert_oasis">Desert Oasis</button>
+              <button class="biome-pill" type="button" data-biome="kitchen_garden">Kitchen Garden</button>
+              <button class="biome-pill" type="button" data-biome="tropical_jungle">Tropical Jungle</button>
+              <button class="biome-pill" type="button" data-biome="flower_meadow">Flower Meadow</button>
+              <button class="biome-pill" type="button" data-biome="overgrown_ruins">Overgrown Ruins</button>
+              <button class="biome-pill" type="button" data-biome="boreal_taiga">Boreal Taiga</button>
+              <button class="biome-pill" type="button" data-biome="savanna_desert">Savanna Desert</button>
+              <button class="biome-pill" type="button" data-biome="winter_alpine">Winter Alpine</button>
+              <button class="biome-pill" type="button" data-biome="wild_grassland">Wild Grassland</button>
+            </div>
+            <div id="biome-detail" class="biome-detail">
+              <div class="biome-detail-meta">
+                <strong id="biome-name">Japanese Garden</strong> — <span id="biome-species">Japanese Sakura, Autumn Maple, Weeping Wisteria, Bamboo, Japanese Bonsai, Japanese Blood Grass</span>
+              </div>
+              <div class="biome-detail-cmd">
+                <code id="biome-cmd">botanica biome japanese_garden exports/ --format glb</code>
+                <button id="copy-biome-btn" class="copy-btn" type="button" style="padding:4px 10px;font-size:10.5px;">Copy</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 4. Live Real-PBR Rust WebAssembly 3D Playground (Sticky Mobile Canvas + Docked Outside HUD!) ── -->
+      <section id="playground" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker">03 · Try before you download</div>
+              <h2 class="section-title">Inspect live PBR Rust geometry <em>right in your browser.</em></h2>
+            </div>
+            <p class="section-desc">
+              This WebGL2 viewport runs the real <code>tree-core</code> Rust engine + all <strong>87 procedural 512px PBR Diffuse &amp; Normal maps</strong> compiled to WebAssembly (1.5 MB). Test <strong>LOD0–LOD3</strong>, <strong>Wireframe</strong>, <strong>COLOR_0 Wind</strong>, and <strong>Daylight</strong>, then download a textured <code>.GLB</code> immediately.
+            </p>
+          </div>
+
+          <div class="playground-shell">
+            <div class="pg-controls">
+              <div>
+                <div class="pg-label">Hero species</div>
+                <div class="pg-chips">
+                  <button class="pg-chip is-active" type="button" data-preset="olive_tree">Ancient Olive</button>
+                  <button class="pg-chip" type="button" data-preset="sakura">Japanese Sakura</button>
+                  <button class="pg-chip" type="button" data-preset="autumn_maple">Autumn Maple</button>
+                  <button class="pg-chip" type="button" data-preset="spruce">Alpine Spruce</button>
+                  <button class="pg-chip" type="button" data-preset="wisteria_tree">Weeping Wisteria</button>
+                  <button class="pg-chip" type="button" data-preset="red_rose">Hybrid Tea Rose</button>
+                </div>
+              </div>
+
+              <div>
+                <label class="pg-label" for="pg-preset" style="display:block;">All 156 built-in species</label>
+                <select id="pg-preset" class="pg-select" aria-label="Choose from all 156 botanical species"></select>
+              </div>
+
+              <div>
+                <div class="pg-label">Live LOD reduction</div>
+                <div class="pg-lod-row">
+                  <button class="pg-mini-btn pg-lod-btn is-active" type="button" data-lod="0">LOD0</button>
+                  <button class="pg-mini-btn pg-lod-btn" type="button" data-lod="1">LOD1</button>
+                  <button class="pg-mini-btn pg-lod-btn" type="button" data-lod="2">LOD2</button>
+                  <button class="pg-mini-btn pg-lod-btn" type="button" data-lod="3">LOD3</button>
+                </div>
+              </div>
+
+              <div class="pg-slider-group">
+                <div class="pg-slider-row">
+                  <div class="pg-slider-head"><span>Seed Variation</span><span id="pg-v-seed">42</span></div>
+                  <input id="pg-seed" type="range" min="1" max="999" value="42" aria-label="Seed variation">
+                </div>
+                <div class="pg-slider-row">
+                  <div class="pg-slider-head"><span>Biological Age</span><span id="pg-v-age">0.55</span></div>
+                  <input id="pg-age" type="range" min="10" max="100" value="55" aria-label="Biological age">
+                </div>
+                <div class="pg-slider-row">
+                  <div class="pg-slider-head"><span>Season (Spring → Winter)</span><span id="pg-v-season">0.35</span></div>
+                  <input id="pg-season" type="range" min="0" max="100" value="35" aria-label="Season">
+                </div>
+                <div class="pg-slider-row">
+                  <div class="pg-slider-head"><span>Snow Accumulation</span><span id="pg-v-snow">0%</span></div>
+                  <input id="pg-snow" type="range" min="0" max="100" value="0" aria-label="Snow accumulation">
+                </div>
+              </div>
+
+              <div>
+                <div class="pg-label">Viewport shading &amp; debug</div>
+                <div class="pg-btn-row">
+                  <button id="pg-wind-btn" class="pg-mini-btn is-active" type="button">Wind</button>
+                  <button id="pg-wire-btn" class="pg-mini-btn" type="button">Wire</button>
+                  <button id="pg-norm-btn" class="pg-mini-btn" type="button">Norm</button>
+                  <button id="pg-windvis-btn" class="pg-mini-btn" type="button">COLOR_0</button>
+                  <button id="pg-light-btn" class="pg-mini-btn" type="button">Day</button>
+                </div>
+              </div>
+
+              <button id="pg-glb-btn" class="btn btn-primary" type="button" style="padding:11px 16px;">
+                Export Live .GLB (512px PBR)
+              </button>
+            </div>
+
+            <div id="pg-stage" class="pg-stage">
+              <div class="pg-canvas-wrap">
+                <div class="pg-top-overlay">
+                  <div class="pg-hint-top">
+                    <span class="hint-desktop">Drag to orbit · Scroll to zoom · 512px PBR</span>
+                    <span class="hint-mobile">Drag · Pinch zoom</span>
+                  </div>
+                  <div class="pg-top-actions">
+                    <button id="pg-reset-btn" class="pg-icon-btn" type="button" title="Reset camera">↺ Reset</button>
+                    <a id="pg-full-link" class="pg-icon-btn" href="studio/?preset=olive_tree">⛶ Full</a>
+                  </div>
+                </div>
+                <canvas id="wasm-canvas" aria-label="Interactive 3D Botanica Studio WebAssembly viewport"></canvas>
+              </div>
+              <div id="pg-hud" class="pg-hud">Initializing Rust WebAssembly + 512px PBR textures...</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 5. Full-Width Horizontal-Tab Pipeline Proof (Zero Left Void, Zero Duplicate 01-04!) ── -->
+      <section id="pipeline" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker">04 · Verified Pipeline Proof</div>
+              <h2 class="section-title">Real baked atlases, LODs &amp; <em>engine-ready wind channels.</em></h2>
+            </div>
+            <p class="section-desc">
+              Every texture map, triangle count, and shader snippet below comes straight from <code>botanica.exe v0.8.0</code> across Autumn Maple, Wisteria, and Sakura. Click any map to zoom full-res, or inspect the free 14.4 MB sample pack in your own engine.
+            </p>
+          </div>
+
+          <div class="pipe-topbar" role="tablist" aria-label="Production workflow proof">
+            <button class="pipe-tab is-active" type="button" role="tab" aria-selected="true" data-pipe="bakes">
+              <div class="pipe-tab-kicker">01 · BAKED OUTPUTS</div>
+              <div class="pipe-tab-title">8×8 Impostor, 1-DC Atlas &amp; LODs</div>
+              <div class="pipe-tab-teaser">Square PBR atlases, COLOR_0 spec &amp; LOD0–3</div>
+            </button>
+
+            <button class="pipe-tab" type="button" role="tab" aria-selected="false" data-pipe="shaders">
+              <div class="pipe-tab-kicker">02 · ENGINE SHADERS</div>
+              <div class="pipe-tab-title">Drop-In Wind &amp; Impostor Decode</div>
+              <div class="pipe-tab-teaser">Unity URP, VRChat, UE5 &amp; Godot 4 HLSL</div>
+            </button>
+
+            <button class="pipe-tab" type="button" role="tab" aria-selected="false" data-pipe="export">
+              <div class="pipe-tab-kicker">03 · ENGINE BRIDGES</div>
+              <div class="pipe-tab-title">FBX 7.4, Embedded GLB &amp; Live Push</div>
+              <div class="pipe-tab-teaser">1-click Blender, Unity &amp; VRChat export modal</div>
+            </button>
+
+            <button class="pipe-tab" type="button" role="tab" aria-selected="false" data-pipe="samples">
+              <div class="pipe-tab-kicker">04 · SAMPLES &amp; .TRE</div>
+              <div class="pipe-tab-title">Persistent Left Samples Browser</div>
+              <div class="pipe-tab-teaser">46 cached CC-BY .tre files beside viewport</div>
+            </button>
+          </div>
+
+          <div class="pipeline-preview">
+            <!-- Panel 1: Exact Matched-Height 2x2 Square Real Baked Proof Board (ZERO crop, ZERO void!) -->
+            <div id="pipe-panel-bakes" class="pipe-panel is-active">
+              <div class="bake-board">
+                <div class="bake-card">
+                  <div>
+                    <div class="bake-kicker">A · 8×8 OCTAHEDRAL HEMISPHERE IMPOSTOR (AUTUMN MAPLE)</div>
+                    <div class="bake-title">64-Angle Albedo &amp; World Normals (1024px)</div>
+                    <div class="bake-sub">Tight bounding-sphere fit (~82% cell fill) · Outputs Albedo + World Normal + Depth + 2-tri GLB</div>
+                  </div>
+                  <div class="bake-pair">
+                    <figure class="bake-thumb" data-lightbox-cap="Autumn_Maple_oct_albedo.png — Tight-fit 8x8 Octahedral Hemisphere Impostor Albedo (64 camera views over transparency grid)">
+                      <img src="assets/bake-maple-oct-albedo.webp" alt="Real baked 8x8 Octahedral Hemisphere Impostor Albedo for Autumn Maple" width="640" height="640" loading="lazy">
+                      <span class="bake-zoom-badge">1K</span>
+                      <figcaption>Albedo · 64 views</figcaption>
+                    </figure>
+                    <figure class="bake-thumb" data-lightbox-cap="Autumn_Maple_oct_normal.png — 8x8 World-Space Normal Atlas for real-time dynamic sun relighting on a 2-triangle billboard">
+                      <img src="assets/bake-maple-oct-normal.webp" alt="Real baked 8x8 Octahedral World-Space Normal atlas for Autumn Maple" width="640" height="640" loading="lazy">
+                      <span class="bake-zoom-badge">1K</span>
+                      <figcaption>Normals · 64 views</figcaption>
+                    </figure>
+                  </div>
+                  <div class="bake-meta-strip">
+                    <div class="bake-meta-pill"><strong>2 Triangles</strong><span>-99.98% distant poly cost</span></div>
+                    <div class="bake-meta-pill"><strong>64 Views (8×8)</strong><span>Dynamic sun relighting</span></div>
+                    <div class="bake-meta-pill"><strong>GLB + JSON</strong><span>Depth &amp; radius metadata</span></div>
+                  </div>
+                </div>
+
+                <div class="bake-card">
+                  <div>
+                    <div class="bake-kicker">B · 1-DRAW-CALL PBR ATLAS + LIGHTMAP UV2 (WEEPING WISTERIA)</div>
+                    <div class="bake-title">9 Raw Submeshes → 1 Draw Call · ~4.81 MB VRAM</div>
+                    <div class="bake-sub">5 packed PBR tiles (bark, foliage, vine &amp; racemes) with 8-pass mipmap edge-bleed + UV2</div>
+                  </div>
+                  <div class="bake-pair">
+                    <figure class="bake-thumb" data-lightbox-cap="Wisteria_Tree_atlas_diffuse.png — 1024px 1-Draw-Call Diffuse Atlas packing furrowed bark, pinnate foliage, woody vine, and lilac flower racemes">
+                      <img src="assets/bake-wisteria-atlas-diff.webp" alt="Real baked 1-Draw-Call 1024px Diffuse PBR Atlas for Weeping Wisteria" width="640" height="640" loading="lazy">
+                      <span class="bake-zoom-badge">1K</span>
+                      <figcaption>Diffuse · 8-pass bleed</figcaption>
+                    </figure>
+                    <figure class="bake-thumb" data-lightbox-cap="Wisteria_Tree_atlas_normal.png — Matching Tangent-Space Normal Atlas packed to the exact UV layout (BC5 / DXT5nm ready)">
+                      <img src="assets/bake-wisteria-atlas-norm.webp" alt="Real baked 1-Draw-Call 1024px Tangent-Space Normal Atlas for Weeping Wisteria" width="640" height="640" loading="lazy">
+                      <span class="bake-zoom-badge">1K</span>
+                      <figcaption>Normals · BC5 (+Y/-Y)</figcaption>
+                    </figure>
+                  </div>
+                  <div class="bake-meta-strip">
+                    <div class="bake-meta-pill"><strong>9 → 1 DC</strong><span>Or 2-DC tiling hero bark</span></div>
+                    <div class="bake-meta-pill"><strong>Tight Cutout</strong><span>Low alpha-overdraw cards</span></div>
+                    <div class="bake-meta-pill"><strong>Up to 4096px</strong><span>Diffuse, Norm, Rough, UV2</span></div>
+                  </div>
+                </div>
+
+                <div class="bake-card">
+                  <div>
+                    <div class="bake-kicker">C · VERTEX WIND, AO &amp; SPHERICAL NORMALS</div>
+                    <div class="bake-title">Documented COLOR_0 Channel Packing</div>
+                  </div>
+                  <div class="chan-list">
+                    <div class="chan-row"><span class="chan-badge ch-r">R</span><span>Per-branch random wind phase offset (0..1)</span></div>
+                    <div class="chan-row"><span class="chan-badge ch-g">G</span><span>Primary trunk &amp; main bough sway weight</span></div>
+                    <div class="chan-row"><span class="chan-badge ch-b">B</span><span>Secondary twig &amp; leaf-edge flutter weight</span></div>
+                    <div class="chan-row"><span class="chan-badge ch-a">A</span><span>Baked SAH BVH Hemisphere Vertex AO (0..1)</span></div>
+                  </div>
+                  <div class="shader-pill-note">
+                    <strong>Engine-Ready Normals &amp; Wind:</strong> Transferred spherical crown normals on foliage cards + profiles for Unity URP/Nature, UE5 Foliage Vertex Wind, VRChat PC Poiyomi, Quest Mobile &amp; Godot 4.
+                    <br><button class="shader-jump-btn" type="button" data-jump-pipe="shaders">View copy-paste engine shader decode →</button>
+                  </div>
+                </div>
+
+                <div class="bake-card">
+                  <div>
+                    <div class="bake-kicker">D · SINGLE-FILE LODGROUP (MEASURED SAKURA)</div>
+                    <div class="bake-title">Auto-Bound Unity / Unreal / Blender FBX 7.4 &amp; GLB</div>
+                  </div>
+                  <div class="lod-bars">
+                    <div class="lod-bar-row">
+                      <div class="lod-bar-meta"><strong>LOD0 · Hero</strong><span>11,420 tris (100%)</span></div>
+                      <div class="lod-track"><div class="lod-fill" style="width:100%;"></div></div>
+                    </div>
+                    <div class="lod-bar-row">
+                      <div class="lod-bar-meta"><strong>LOD1 · Mid</strong><span>4,525 tris (-60%)</span></div>
+                      <div class="lod-track"><div class="lod-fill" style="width:40%;"></div></div>
+                    </div>
+                    <div class="lod-bar-row">
+                      <div class="lod-bar-meta"><strong>LOD2 · Far</strong><span>2,214 tris (-81%)</span></div>
+                      <div class="lod-track"><div class="lod-fill" style="width:19%;"></div></div>
+                    </div>
+                    <div class="lod-bar-row">
+                      <div class="lod-bar-meta"><strong>LOD3 · Horizon</strong><span>1,523 tris (-87%)</span></div>
+                      <div class="lod-track"><div class="lod-fill" style="width:13%;"></div></div>
+                    </div>
+                    <div class="lod-bar-row">
+                      <div class="lod-bar-meta"><strong>8×8 Impostor</strong><span>2 tris (-99.98%)</span></div>
+                      <div class="lod-track"><div class="lod-fill is-imp" style="width:2.5%;"></div></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 2: Drop-In Copy-Paste Shader Decode (Unity URP / VRChat HLSL + Godot 4 + UE5) -->
+            <div id="pipe-panel-shaders" class="pipe-panel">
+              <div class="shader-grid">
+                <div class="shader-box">
+                  <div class="shader-box-head">
+                    <span>Unity URP / VRChat HLSL &amp; UE5 Material — COLOR_0 Wind + AO</span>
+                    <button class="copy-btn" type="button" data-copy-shader="wind" style="padding:3px 9px;font-size:10.5px;">Copy HLSL</button>
+                  </div>
+                  <pre><code id="shader-wind-code">// COLOR_0 decode (Unity URP / VRChat / UE5 WPO)
+float phase   = v.color.r * 6.28318;
+float sway    = v.color.g; // trunk &amp; bough bend
+float flutter = v.color.b; // twig &amp; leaf flutter
+float vertAO  = v.color.a; // baked hemisphere AO
+
+float t = _Time.y * _WindSpeed + phase
+        + dot(worldPos.xz, 0.35);
+float bend = sin(t) * sway * 0.08
+           + sin(t * 3.1) * flutter * 0.018;
+worldPos.xz += _WindDir.xz * bend;
+// Frag: indirect *= lerp(0.35, 1.0, vertAO);</code></pre>
+                </div>
+                <div class="shader-box">
+                  <div class="shader-box-head">
+                    <span>8×8 Octahedral Hemisphere Impostor UV Decode (HLSL / Godot)</span>
+                    <button class="copy-btn" type="button" data-copy-shader="oct" style="padding:3px 9px;font-size:10.5px;">Copy Math</button>
+                  </div>
+                  <pre><code id="shader-oct-code">// Upper-hemisphere encode (*_oct_imposter.json)
+vec2 octHemiEncode(vec3 d) {
+    d.y = max(d.y, 0.0);
+    d /= abs(d.x) + abs(d.y) + abs(d.z) + 1e-6;
+    vec2 oct = vec2(d.x + d.z, d.z - d.x);
+    return clamp(oct * 0.5 + 0.5, 0.0, 1.0);
+}
+// Cell UV: (floor(octUV * (grid - 1)) + localUV)
+//        / grid  -> sample Albedo &amp; World Normal</code></pre>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 3–4: Unclipped Obsidian-Emerald v0.8.0 Studio Captures -->
+            <div id="pipe-panel-image" class="pipe-panel">
+              <div class="pipeline-img-wrap">
+                <img
+                  id="pipeline-img"
+                  src="assets/ui-export-modal.webp"
+                  alt="Botanica Studio v0.8.0 Export, Baking and Live Bridges modal in Obsidian-Emerald theme"
+                  width="1380"
+                  height="860"
+                  loading="lazy"
+                >
+              </div>
+            </div>
+
+            <div class="pipeline-foot">
+              <div id="pipeline-specs" class="pipeline-specs">
+                <span style="font-size:12.5px;color:var(--ink-3);">Inspect the real exported FBX 7.4 LOD0–3, embedded GLB, 1-DC Atlas &amp; 8×8 Impostor in your own engine before installing.</span>
+              </div>
+              <a class="btn btn-glass btn-sm" href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Sample-Pack-v0.8.0.zip">
+                Download Sample Meshes (14.4 MB)
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 6. Scriptable CLI, 40-Tool MCP & Verified Benchmarks ── -->
+      <section id="automation" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker">05 · Automation &amp; Verified Benchmarks</div>
+              <h2 class="section-title">Scriptable CLI &amp; 40-tool MCP <em>with live GUI hot-sync.</em></h2>
+            </div>
+            <p class="section-desc">
+              Connect Claude Desktop, Cursor, VS Code, or CI build pipelines straight to <code>botanica.exe mcp</code>. Every edit mutates parameters in sub-microsecond Rust and hot-syncs live into any open desktop window.
+            </p>
+          </div>
+
+          <div class="dev-grid">
+            <div class="code-card">
+              <div class="code-header">
+                <div class="code-tabs" role="tablist" aria-label="Developer command snippets">
+                  <button class="code-tab is-active" type="button" role="tab" aria-selected="true" data-code="cli">CLI Export</button>
+                  <button class="code-tab" type="button" role="tab" aria-selected="false" data-code="mcp">MCP Config</button>
+                  <button class="code-tab" type="button" role="tab" aria-selected="false" data-code="render">Biomes &amp; Render</button>
+                  <button class="code-tab" type="button" role="tab" aria-selected="false" data-code="source">Build Source</button>
+                </div>
+                <button id="copy-code-btn" class="copy-btn" type="button">Copy CLI</button>
+              </div>
+              <pre class="code-body"><code id="dev-code-block"><span class="tok-c"># Single-file Unity / Unreal / Blender LOD0..LOD3 + Impostor Binary FBX 7.4</span>
+<span class="tok-k">./botanica.exe</span> <span class="tok-f">--preset</span> <span class="tok-s">sakura</span> lod-group exports/sakura_lodgroup.fbx <span class="tok-f">--imposter</span>
+
+<span class="tok-c"># Pack raw materials into a 1-Draw-Call 2048px PBR Atlas + Lightmap UV2</span>
+<span class="tok-k">./botanica.exe</span> <span class="tok-f">--preset</span> <span class="tok-s">wisteria_tree</span> atlas exports/wisteria_1dc <span class="tok-f">--size</span> 2048
+
+<span class="tok-c"># Bake an 8x8 Octahedral Hemisphere Impostor (Albedo + Normal + Depth + GLB)</span>
+<span class="tok-k">./botanica.exe</span> <span class="tok-f">--preset</span> <span class="tok-s">autumn_maple</span> octahedral exports/maple_imposter <span class="tok-f">--grid</span> 8</code></pre>
+              <div id="code-meta-foot" class="code-meta-foot">
+                <span><strong>Zero GUI required:</strong> runs headlessly in CI/CD pipelines &amp; engine asset hooks</span>
+                <span>Binary FBX 7.4 &amp; GLB</span>
+              </div>
+            </div>
+
+            <div class="bench-col">
+              <div class="bench-stack">
+                <div class="bench-tile">
+                  <div class="bench-num">238.4<span> µs</span></div>
+                  <div class="bench-lbl">Median 3D Build</div>
+                  <div class="bench-sub">90.9% under 1 ms (156 species)</div>
+                </div>
+                <div class="bench-tile">
+                  <div class="bench-num">0.22<span> µs</span></div>
+                  <div class="bench-lbl">Parameter Mutation</div>
+                  <div class="bench-sub">5,994 dynamic edits (p95: 0.6 µs)</div>
+                </div>
+                <div class="bench-tile">
+                  <div class="bench-num">1,000<span>/1,000</span></div>
+                  <div class="bench-lbl">Stress Pass Rate</div>
+                  <div class="bench-sub">Zero NaNs · 0.0019 mm max drift</div>
+                </div>
+                <div class="bench-tile">
+                  <div class="bench-num">46<span>/46</span></div>
+                  <div class="bench-lbl">MCP Stdio Suite</div>
+                  <div class="bench-sub">868.6 µs server · 940.8 µs full RTT</div>
+                </div>
+              </div>
+
+              <div class="bench-provenance">
+                <span>AMD Ryzen 9 9950X3D · Windows 11 x64 · single-threaded Rust</span>
+                <a href="https://github.com/N1ades/botanica-studio/blob/main/crates/tree-cli/src/bench.rs" target="_blank" rel="noopener">Inspect bench.rs →</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 7. Balanced Monument Download Hub (1.16fr 1fr 1fr, Readable SHA, Calm SmartScreen!) ── -->
+      <section id="download" class="section">
+        <div class="container">
+          <div class="download-band">
+            <div class="section-head is-centered" style="margin-bottom:0;">
+              <div class="section-kicker">06 · Get Botanica Studio v0.8.0</div>
+              <h2 class="section-title">Unzip. Generate. <em>Ship your world.</em></h2>
+              <p class="section-desc">
+                Zero installers, zero registration, zero telemetry. Openly compiled on GitHub Actions CI with verified SHA-256 checksums — or inspect the real 14.4 MB sample FBX/GLB exports first.
+              </p>
+            </div>
+
+            <div class="download-grid">
+              <article class="dl-card is-featured">
+                <div>
+                  <span class="dl-badge">WINDOWS 10 / 11 x64 · OPENGL 3.3+</span>
+                  <h3>Portable Studio + CLI + MCP</h3>
+                  <p>Unpack and run immediately with zero setup or background daemons.</p>
+                  <ul class="dl-checklist">
+                    <li><span><strong>botanica-studio.exe</strong> (GUI) + <strong>botanica.exe</strong> (CLI &amp; 40-tool MCP)</span></li>
+                    <li><span>All 156 species &amp; 87 procedural PBR sets embedded offline</span></li>
+                    <li><span>Includes 1-DC Atlas Baker, LODGroup FBX/GLB &amp; Impostor Baker</span></li>
+                  </ul>
+                  <div class="sha-box">
+                    <span><strong>SHA-256</strong> · 37e382a5…bb23fd89</span>
+                    <button id="copy-sha-btn" class="copy-btn" type="button" aria-label="Copy full SHA-256 hash" style="padding:4px 10px;font-size:10.5px;">Copy</button>
+                  </div>
+                </div>
+                <div class="dl-action-area">
+                  <a class="btn btn-primary btn-lg" href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Studio-v0.8.0-windows-x64.zip" style="width:100%;">
+                    Download v0.8.0 ZIP (6.6 MB)
+                  </a>
+                  <div class="dl-smartscreen">Unsigned CI binary · SmartScreen: More info → Run anyway</div>
+                  <div class="dl-foot-links">
+                    <a href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Sample-Pack-v0.8.0.zip">Sample Pack (14.4 MB)</a>
+                    <span aria-hidden="true">·</span>
+                    <a href="https://github.com/N1ades/botanica-studio/releases/tag/v0.8.0" target="_blank" rel="noopener">Notes</a>
+                    <span aria-hidden="true">·</span>
+                    <a href="https://github.com/N1ades/botanica-studio/actions" target="_blank" rel="noopener">CI Builds</a>
+                  </div>
+                </div>
+              </article>
+
+              <article class="dl-card">
+                <div>
+                  <span class="dl-badge">MACOS · LINUX · WINDOWS SOURCE</span>
+                  <h3>Open-Source Rust Repository</h3>
+                  <p>Full MIT workspace source, 1,000-case stress benchmark, and 46-check MCP suite. Compiles in under a minute on stable Rust.</p>
+                  <div class="dl-term-box">
+                    <div class="dl-term-head">
+                      <span>Terminal</span>
+                      <button id="copy-cargo-btn" class="copy-btn" type="button" style="padding:3px 9px;font-size:10.5px;">Copy</button>
+                    </div>
+                    <pre class="dl-term-pre">git clone https://github.com/N1ades/botanica-studio
+cd botanica-studio
+cargo build --release --workspace</pre>
+                  </div>
+                </div>
+                <div class="dl-action-area">
+                  <a class="btn btn-glass btn-lg" href="https://github.com/N1ades/botanica-studio" target="_blank" rel="noopener" style="width:100%;">
+                    Open GitHub Repo
+                  </a>
+                  <div class="dl-smartscreen">Stable Rust 1.85+ · Zero proprietary SDK dependencies</div>
+                  <div class="dl-foot-links">
+                    <a href="https://github.com/N1ades/botanica-studio/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+                    <span aria-hidden="true">·</span>
+                    <a href="https://github.com/N1ades/botanica-studio/issues" target="_blank" rel="noopener">Issues &amp; Roadmap</a>
+                  </div>
+                </div>
+              </article>
+
+              <article class="dl-card dl-card-wasm">
+                <div>
+                  <span class="dl-badge">ZERO INSTALL · 1.5 MB WASM</span>
+                  <h3>Fullscreen Web Studio</h3>
+                  <p>Run the real Rust generator inside any desktop or mobile WebGL2 browser.</p>
+                  <ul class="dl-checklist">
+                    <li><span>All 156 botanical species + real 512px procedural PBR maps</span></li>
+                    <li><span>Live LOD0–LOD3 switching, Normals, Wireframe &amp; COLOR_0</span></li>
+                    <li><span>Instant embedded-texture <code>.GLB</code> export straight from browser</span></li>
+                  </ul>
+                  <div class="sha-box">
+                    <span><strong>WASM</strong> · 1.5 MB · 100% Client-Side</span>
+                    <span style="color:var(--ink-3);font-size:10.5px;">WebGL2</span>
+                  </div>
+                </div>
+                <div class="dl-action-area">
+                  <a class="btn btn-glass btn-lg" href="studio/" style="width:100%;">
+                    Launch Web Studio →
+                  </a>
+                  <div class="dl-smartscreen">Runs locally in browser · Zero server uploads</div>
+                  <div class="dl-foot-links">
+                    <span>Offline-ready once cached · Desktop &amp; Mobile</span>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 8. Practical FAQ (Independent Non-Stretching Columns — 100% Matching Subtitle!) ── -->
+      <section id="faq" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker">07 · Common Questions</div>
+              <h2 class="section-title">Straight answers, <em>zero fine print.</em></h2>
+            </div>
+            <p class="section-desc">
+              Commercial MIT licensing, 2K–4K PBR workflow, spherical normals &amp; wind shaders, sample meshes, and macOS/Linux builds.
+            </p>
+          </div>
+
+          <div class="faq-columns">
+            <details class="faq-item" open>
+              <summary>Is it free for commercial games, BOOTH assets &amp; VRChat worlds?</summary>
+              <p>Yes. The engine, all 156 built-in procedural species, and all 87 procedural PBR texture sets are MIT-licensed with zero royalties or attribution gates. Optional legacy Tree It <code>.tre</code> samples are CC-BY 4.0 and clearly badged in the Samples dock.</p>
+            </details>
+
+            <details class="faq-item" open>
+              <summary>Am I limited to 512px textures, or can I use 2K / 4K PBR?</summary>
+              <p>Built-in zero-asset procedural maps synthesize at 512×512 so the entire app stays 6.6 MB, and you can import any custom 1K, 2K, or 4K diffuse, normal, roughness, and translucency maps or pack 1-Draw-Call PBR Atlases up to 4096×4096.</p>
+            </details>
+
+            <details class="faq-item">
+              <summary>How do engine wind shaders, spherical normals &amp; impostors wire up?</summary>
+              <p>Botanica Studio transfers smooth <strong>spherical crown normals</strong> onto alpha-tested leaf cards and packs <code>COLOR_0</code> (R = phase, G = sway, B = flutter, A = baked Vertex AO). Copy-paste HLSL/Godot decode snippets for both <code>COLOR_0</code> wind and <code>8×8</code> Octahedral Impostors are included in Section 04 (02 · Engine Shaders).</p>
+            </details>
+
+            <details class="faq-item">
+              <summary>Can I inspect exported meshes before running the executable?</summary>
+              <p>Yes — download the free <a href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Sample-Pack-v0.8.0.zip" style="color:var(--mint);text-decoration:underline;">14.4 MB Sample Pack</a> from GitHub Releases containing Sakura Binary FBX LOD0–LOD3, embedded Monstera GLB, 1-DC Atlas, and 8×8 Octahedral Impostor files — or export a textured <code>.GLB</code> right from the Live 3D Playground above.</p>
+            </details>
+
+            <details class="faq-item">
+              <summary>How do macOS &amp; Linux builds work, and why is Windows unsigned?</summary>
+              <p>The entire MIT Rust workspace compiles cleanly via <code>cargo build --release --workspace</code> on macOS, Linux, and Windows in under a minute (prebuilt macOS/Linux CI binaries are planned). The Windows portable ZIP is built transparently on GitHub Actions with a published SHA-256 hash; because the open-source binary is unsigned, Windows SmartScreen asks for confirmation on first run.</p>
+            </details>
+
+            <details class="faq-item">
+              <summary>How much manual artistic control do I have beyond presets?</summary>
+              <p>Every preset is a live editable graph: draw, prune, and bend individual limbs directly in 3D, shape taper/droop splines, wrap crowns around 3D wall/roof colliders via Space Colonization, evolve 9 variants in Breed 3×3, or push straight to Blender 4.2–5.2 Cycles in one click.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Grounded Editorial Footer -->
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-row">
+          <a class="brand" href="#top">
+            <img class="brand-mark" src="favicon.svg" alt="" width="26" height="26">
+            <span class="brand-name">Botanica Studio</span>
+            <span class="brand-ver">MIT · v0.8.0</span>
+          </a>
+          <div class="footer-links">
+            <a href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Studio-v0.8.0-windows-x64.zip">Windows ZIP</a>
+            <a href="https://github.com/N1ades/botanica-studio/releases/download/v0.8.0/Botanica-Sample-Pack-v0.8.0.zip">Sample Pack</a>
+            <a href="https://github.com/N1ades/botanica-studio#readme" target="_blank" rel="noopener">Docs</a>
+            <a href="https://github.com/N1ades/botanica-studio/issues" target="_blank" rel="noopener">Issues</a>
+            <a href="https://github.com/N1ades/botanica-studio/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
+            <a href="https://github.com/N1ades/botanica-studio/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+            <a href="studio/">Web Studio</a>
+            <a href="https://nyades.dev/" target="_blank" rel="noopener">nyades.dev</a>
+          </div>
+        </div>
+        <p class="footer-note">
+          Built in clean-room Rust by Nyades · botanica.nyades.dev · All UI screenshots, baked atlases, and botanical renders captured directly from Botanica Studio v0.8.0.
+        </p>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Full resolution image preview">
+    <div class="lightbox-inner">
+      <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close preview">×</button>
+      <img id="lightbox-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="">
+      <div id="lightbox-caption" class="lightbox-caption"></div>
+    </div>
+  </div>
+
+  <script src="app.js?v=0.8.6" defer></script>
+</body>
+</html>

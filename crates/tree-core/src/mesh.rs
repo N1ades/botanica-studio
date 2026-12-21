@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
@@ -316,6 +317,7 @@ fn poly_scale(pct: f32) -> f32 {
 /// Build the complete procedural 3D tree mesh in meters (Y-up).
 /// Exact scale law: at `trunk.length = 100` and `general.global_tree_scale = 200`, trunk height = 2.000 m.
 pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
+    #[cfg(not(target_arch = "wasm32"))]
     let t_start = Instant::now();
     let g = &project.general;
     let me = &project.macro_env;
@@ -2196,7 +2198,10 @@ pub fn generate_tree_mesh(project: &TreeProject) -> TreeMesh {
     stats.width_m = sz[0];
     stats.height_m = sz[1];
     stats.depth_m = sz[2];
-    stats.build_time_us = t_start.elapsed().as_micros() as u64;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stats.build_time_us = t_start.elapsed().as_micros() as u64;
+    }
 
     TreeMesh {
         submeshes,

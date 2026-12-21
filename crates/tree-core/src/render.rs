@@ -397,14 +397,20 @@ pub fn render_mesh_from_direction(
     let mut zbuf = vec![f32::INFINITY; npix];
 
     let center = mesh.bbox.center();
-    let sz = mesh.bbox.size();
-    let radius = (sz[0].hypot(sz[1]).hypot(sz[2]) * 0.5).max(0.25);
+    let mut max_r2 = 0.0_f32;
+    for sm in &mesh.submeshes {
+        for v in &sm.vertices {
+            let d = Vec3::from_array(v.pos) - center;
+            max_r2 = max_r2.max(d.length_squared());
+        }
+    }
+    let radius = max_r2.sqrt().max(0.25);
     let dir = view_dir.normalize_or(Vec3::Z);
     let dist = radius * 2.5;
     let eye = center + dir * dist;
     let up = if dir.y.abs() > 0.96 { Vec3::NEG_Z } else { Vec3::Y };
     let view = Mat4::look_at_rh(eye, center, up);
-    let half = radius * 1.04;
+    let half = radius * 1.02;
     let proj = Mat4::orthographic_rh(-half, half, -half, half, 0.01, dist * 3.0);
     let vp = proj * view;
 

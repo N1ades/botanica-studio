@@ -384,20 +384,21 @@ void main() {
 
     vec3 col;
     if (u_dark > 0.5) {
-        // Obsidian glass multi-lobe ambient radiance matching Quota Watch preview-overview-dark.png
-        vec3 base = mix(u_bg, vec3(0.055, 0.068, 0.095), 0.55);
-        vec3 teal = vec3(0.055, 0.36, 0.34);
-        vec3 blue = mix(vec3(0.11, 0.24, 0.48), u_accent * 0.55, 0.35);
-        vec3 plum = vec3(0.32, 0.12, 0.38);
-        vec3 cyan = vec3(0.08, 0.28, 0.38);
+        // Obsidian glass multi-lobe ambient radiance; harmonize lobes to botanical emerald when Forest theme is active
+        float is_forest = smoothstep(0.008, 0.024, u_bg.g - u_bg.b);
+        vec3 base = mix(mix(u_bg, vec3(0.055, 0.068, 0.095), 0.55), vec3(0.025, 0.050, 0.040), is_forest);
+        vec3 teal = mix(vec3(0.055, 0.36, 0.34), vec3(0.045, 0.30, 0.21), is_forest);
+        vec3 blue = mix(mix(vec3(0.11, 0.24, 0.48), u_accent * 0.55, 0.35), vec3(0.04, 0.20, 0.14), is_forest);
+        vec3 plum = mix(vec3(0.32, 0.12, 0.38), vec3(0.14, 0.24, 0.16), is_forest);
+        vec3 cyan = mix(vec3(0.08, 0.28, 0.38), vec3(0.16, 0.20, 0.10), is_forest);
 
         col = base;
-        col += teal * blob(p, vec2(0.12, 0.58), vec2(0.28, 0.42)) * 0.72;
-        col += teal * blob(p, vec2(0.38, 0.26), vec2(0.32, 0.28)) * 0.62;
-        col += plum * blob(p, vec2(0.76, 0.22), vec2(0.34, 0.32)) * 0.72;
-        col += blue * blob(p, vec2(0.62, 0.78), vec2(0.40, 0.36)) * 0.68;
-        col += cyan * blob(p, vec2(0.24, 0.88), vec2(0.32, 0.28)) * 0.42;
-        col += plum * blob(p, vec2(0.95, 0.86), vec2(0.24, 0.30)) * 0.55;
+        col += teal * blob(p, vec2(0.12, 0.58), vec2(0.28, 0.42)) * mix(0.72, 0.55, is_forest);
+        col += teal * blob(p, vec2(0.38, 0.26), vec2(0.32, 0.28)) * mix(0.62, 0.48, is_forest);
+        col += plum * blob(p, vec2(0.76, 0.22), vec2(0.34, 0.32)) * mix(0.72, 0.44, is_forest);
+        col += blue * blob(p, vec2(0.62, 0.78), vec2(0.40, 0.36)) * mix(0.68, 0.50, is_forest);
+        col += cyan * blob(p, vec2(0.24, 0.88), vec2(0.32, 0.28)) * mix(0.42, 0.30, is_forest);
+        col += plum * blob(p, vec2(0.95, 0.86), vec2(0.24, 0.30)) * mix(0.55, 0.34, is_forest);
         col = clamp(col, 0.0, 1.0);
     } else {
         // Porcelain glass luminous wash matching Quota Watch preview-overview-light.png
