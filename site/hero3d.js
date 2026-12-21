@@ -1740,8 +1740,18 @@
     heroViewport.addEventListener('wheel', (e) => { if (!orbitMode) return; e.preventDefault(); camZoom = Math.max(0.55, Math.min(1.55, camZoom * (1 + e.deltaY * 0.0008))); kick(); }, { passive: false });
   }
   window.addEventListener('pointerup', () => { dragMode = null; });
-  lodSelect?.addEventListener('change', () => { buildForestScene(Number(lodSelect.value || 0)); kick(); });
-  orbitBtn?.addEventListener('click', () => { orbitMode = !orbitMode; if (!orbitMode) { orbitDebug = 'pbr'; camYaw = 0; camPitch = 0; camZoom = 1.0; } syncSplitUI(); });
+  lodSelect?.addEventListener('change', () => {
+    const lod = Number(lodSelect.value || 0);
+    buildForestScene(lod);
+    kick();
+    if (typeof window.gtag === 'function') window.gtag('event', 'hero_lod_change', { lod });
+  });
+  orbitBtn?.addEventListener('click', () => {
+    orbitMode = !orbitMode;
+    if (!orbitMode) { orbitDebug = 'pbr'; camYaw = 0; camPitch = 0; camZoom = 1.0; }
+    syncSplitUI();
+    if (typeof window.gtag === 'function') window.gtag('event', 'hero_orbit_toggle', { active: orbitMode });
+  });
   orbitExitBtn?.addEventListener('click', (e) => { e.stopPropagation(); orbitMode = false; orbitDebug = 'pbr'; camYaw = 0; camPitch = 0; camZoom = 1.0; syncSplitUI(); });
   orbitResetBtn?.addEventListener('click', (e) => { e.stopPropagation(); camYaw = 0; camPitch = 0; camZoom = 1.0; kick(); });
   orbitModeBtns.forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); orbitDebug = b.dataset.orbitMode || 'pbr'; syncSplitUI(); }));

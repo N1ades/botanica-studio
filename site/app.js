@@ -4,6 +4,22 @@
 (() => {
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const track = (ev, params = {}) => { if (typeof window.gtag === 'function') window.gtag('event', ev, params); };
+
+  // Track primary download & outbound conversion clicks cleanly
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[href]');
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (href.includes('Botanica-Studio-v0.8.0-windows-x64.zip')) {
+      const loc = a.closest('header') ? 'navbar' : (a.closest('#top') ? 'hero' : (a.closest('#download') ? 'download_card' : 'footer'));
+      track('download_click', { artifact: 'windows_zip', placement: loc });
+    } else if (href.includes('Botanica-Sample-Pack')) {
+      track('download_click', { artifact: 'sample_pack' });
+    } else if (href.startsWith('studio/')) {
+      track('open_web_studio', { href });
+    }
+  });
 
   const isMobileViewport = () => window.innerWidth <= 820;
 
@@ -79,7 +95,7 @@
       b.type = 'button';
       b.className = 'dir-item';
       b.textContent = prettyName(p);
-      b.addEventListener('click', () => initWasmPlayground().then(() => loadWasmPreset(p)));
+      b.addEventListener('click', () => { track('select_species', { preset: p, source: 'index_156' }); initWasmPlayground().then(() => loadWasmPreset(p)); });
       dirGrid.appendChild(b);
     });
   }
@@ -99,6 +115,7 @@
     card.addEventListener('click', () => {
       const preset = card.dataset.preset;
       if (preset) {
+        track('select_species', { preset, source: 'flagship_deck' });
         initWasmPlayground().then(() => loadWasmPreset(preset));
         if (isMobileViewport()) pgStage?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
@@ -133,6 +150,7 @@
       if ($('#biome-name')) $('#biome-name').textContent = b.name;
       if ($('#biome-species')) $('#biome-species').textContent = b.species;
       if ($('#biome-cmd')) $('#biome-cmd').textContent = activeBiomeCmd;
+      track('select_biome', { biome: k });
     });
   });
 
@@ -208,13 +226,14 @@
       setTimeout(() => { btn.textContent = idle; btn.classList.remove('is-copied'); }, 1800);
     } catch { btn.textContent = 'Copied'; }
   }
-  copyBtn?.addEventListener('click', () => copyText(CODE_DATA[activeSnippet].raw, copyBtn, CODE_DATA[activeSnippet].copyLabel));
-  $('#copy-cargo-btn')?.addEventListener('click', (e) => copyText('git clone https://github.com/N1ades/botanica-studio.git && cd botanica-studio && cargo build --release --workspace', e.currentTarget, 'Copy'));
-  $('#copy-sha-btn')?.addEventListener('click', (e) => copyText('37e382a59660799bc83c843d1866c0d7ff51a6ad0cd540c18def5989b0455bb23fd89', e.currentTarget, 'Copy'));
-  $('#copy-biome-btn')?.addEventListener('click', (e) => copyText(activeBiomeCmd, e.currentTarget, 'Copy'));
+  copyBtn?.addEventListener('click', () => { track('copy_command', { kind: activeSnippet }); copyText(CODE_DATA[activeSnippet].raw, copyBtn, CODE_DATA[activeSnippet].copyLabel); });
+  $('#copy-cargo-btn')?.addEventListener('click', (e) => { track('copy_command', { kind: 'cargo_build' }); copyText('git clone https://github.com/N1ades/botanica-studio.git && cd botanica-studio && cargo build --release --workspace', e.currentTarget, 'Copy'); });
+  $('#copy-sha-btn')?.addEventListener('click', (e) => { track('copy_command', { kind: 'sha256' }); copyText('37e382a59660799bc83c843d1866c0d7ff51a6ad0cd540c18def5989b0455bb23fd89', e.currentTarget, 'Copy'); });
+  $('#copy-biome-btn')?.addEventListener('click', (e) => { track('copy_command', { kind: 'biome_cli' }); copyText(activeBiomeCmd, e.currentTarget, 'Copy'); });
   $$('[data-copy-shader]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.copyShader === 'wind' ? '#shader-wind-code' : '#shader-oct-code';
+      track('copy_command', { kind: `shader_${btn.dataset.copyShader}` });
       copyText($(id)?.textContent || '', btn, btn.textContent);
     });
   });
@@ -607,7 +626,7 @@
 
   window.__botanicaSetPaused = (paused) => { pgPaused = !!paused; window.__botanicaPauseHero3D?.(paused); };
 
-  pgSelect?.addEventListener('change', () => initWasmPlayground().then(() => loadWasmPreset(pgSelect.value)));
+  pgSelect?.addEventListener('change', () => { track('select_species', { preset: pgSelect.value, source: 'dropdown_156' }); initWasmPlayground().then(() => loadWasmPreset(pgSelect.value)); });
   ['#pg-seed', '#pg-season', '#pg-snow', '#pg-age'].forEach((id) => $(id)?.addEventListener('input', () => initWasmPlayground().then(() => applyWasmParams())));
   $$('.pg-lod-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -641,6 +660,7 @@
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([new Uint8Array(mem.buffer, ptr, len)], { type: 'model/gltf-binary' }));
     a.download = `botanica_${currentPreset}_LOD${activeLod}.glb`; a.click();
+    track('export_glb', { preset: currentPreset, lod: activeLod, source: 'landing_playground' });
   });
 
   const pgSec = $('#studio-deck');

@@ -3,6 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-VYG9HHV1E8"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag() { dataLayer.push(arguments); }
+  gtag('js', new Date());
+  gtag('config', 'G-VYG9HHV1E8');
+</script>
 <title>Botanica Studio Web — Live 156-Species Rust WebAssembly 3D Studio</title>
 <meta name="description" content="Try all 156 procedural 3D trees, flowers, succulents, crops, and vines directly in your browser using Botanica Studio's Rust WebAssembly engine with real 512px procedural PBR textures and instant textured .GLB export.">
 <link rel="canonical" href="https://botanica.nyades.dev/studio/">
@@ -389,6 +396,7 @@ document.getElementById("dl-glb").addEventListener("click", () => {
   const len = wasm.wasm_build_glb(); const ptr = wasm.wasm_glb_ptr();
   const blob = new Blob([new Uint8Array(mem.buffer, ptr, len)], { type: "model/gltf-binary" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `botanica_${sel.value}_LOD${activeLod}.glb`; a.click();
+  if (typeof window.gtag === "function") window.gtag("event", "export_glb", { preset: sel.value, lod: activeLod, source: "web_studio" });
 });
 
 const resp = await fetch("./tree_wasm.wasm?v=0.9.1");
